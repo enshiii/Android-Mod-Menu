@@ -94,6 +94,15 @@ bool btnPressed = false;
 
 //Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
+bool isFreezeDelayBar = false;
+
+bool (*old_getDelayBarDraw)(void *instance);
+bool hook_getDelayBarDraw(void *instance) {
+    if (isFreezeDelayBar) {
+        return false;
+    }
+    return old_getDelayBarDraw(instance);
+}
 
 void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featName, jint value, jlong Lvalue, jboolean boolean, jstring text) {
 
@@ -101,7 +110,6 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
 		case 0:
     isFreezeDelayBar = boolean;
     break;
-        case 0:
             // offset, hex
             PATCH_SWITCH(targetLibName, "0x1079728", "C0 03 5F D6", boolean);
             // The patch switch has been returned and reworked:
@@ -250,8 +258,8 @@ void hack_thread() {
     while (!isLibraryLoaded(targetLibName)) {
         sleep(1); // Wait for target lib be loaded.
 		
-		void *targetAddr = (void *)(findLibrary(targetLibName) + 0x219F428);
-DobbyHook(targetAddr, (void *)hook_getDelayBarDraw, (void **)&old_getDelayBarDraw);
+		    void *targetAddr = (void *)getAbsoluteAddress(targetLibName, 0x219F428);
+    DobbyHook(targetAddr, (void *)hook_getDelayBarDraw, (void **)&old_getDelayBarDraw);
 
 		
     }
