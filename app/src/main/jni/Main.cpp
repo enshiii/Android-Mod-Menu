@@ -228,6 +228,16 @@ void AddCoins(void *instance, int count) {
     return old_AddCoins(instance, count * coinsMul);
 }
 
+bool isFreezeDelayBar = false;
+
+bool (*old_getDelayBarDraw)(void *instance);
+bool hook_getDelayBarDraw(void *instance) {
+    if (isFreezeDelayBar) {
+        return false; // Memaksa return 0 (false) seperti Freeze GG
+    }
+    return old_getDelayBarDraw(instance);
+}
+
 
 // we will run our hacks in a new thread so our while loop doesn't block process main thread
 void hack_thread() {
@@ -235,8 +245,14 @@ void hack_thread() {
     // because libil2cpp.so is not loaded into memory immediately.
     while (!isLibraryLoaded(targetLibName)) {
         sleep(1); // Wait for target lib be loaded.
+		
+		void *targetAddr = (void *)(findLibrary(targetLibName) + 0x219F428);
+DobbyHook(targetAddr, (void *)hook_getDelayBarDraw, (void **)&old_getDelayBarDraw);
+
+		
     }
 
+	
     // In Android Studio, to switch between arm64-v8a and armeabi-v7a syntax highlighting,
     // You can modify the "Active ABI" in "Build Variants" to switch to another architecture for parsing.
 #if defined(__aarch64__)
