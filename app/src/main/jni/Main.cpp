@@ -31,6 +31,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
     jobjectArray ret;
 
     const char *features[] = {
+	        OBFUSCATE("0_Toggle_Freeze Delay Bar (0)"),
             OBFUSCATE("Toggle_No death"),
             OBFUSCATE("Button_Start Invcibility (30 sec duration)"),
             OBFUSCATE("SeekBar_Score multiplier_1_100"),
@@ -97,6 +98,9 @@ bool btnPressed = false;
 void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featName, jint value, jlong Lvalue, jboolean boolean, jstring text) {
 
     switch (featNum) {
+		case 0:
+    isFreezeDelayBar = boolean;
+    break;
         case 0:
             // offset, hex
             PATCH_SWITCH(targetLibName, "0x1079728", "C0 03 5F D6", boolean);
