@@ -248,7 +248,7 @@ void hack_thread() {
     while (!isLibraryLoaded(targetLibName)) {
         sleep(1); // Wait for target lib be loaded.
 		
-		    void *targetAddr = (void *)getAbsoluteAddress(targetLibName, 0x219F428);
+		    void *targetAddr = (void *)getAbsoluteAddress(targetLibName, "0x219F428");
     DobbyHook(targetAddr, (void *)hook_getDelayBarDraw, (void **)&old_getDelayBarDraw);
 
 		
