@@ -240,16 +240,6 @@ void AddCoins(void *instance, int count) {
     return old_AddCoins(instance, count * coinsMul);
 }
 
-bool isFreezeDelayBar = false;
-
-bool (*old_getDelayBarDraw)(void *instance);
-bool hook_getDelayBarDraw(void *instance) {
-    if (isFreezeDelayBar) {
-        return false; // Memaksa return 0 (false) seperti Freeze GG
-    }
-    return old_getDelayBarDraw(instance);
-}
-
 
 // we will run our hacks in a new thread so our while loop doesn't block process main thread
 void hack_thread() {
