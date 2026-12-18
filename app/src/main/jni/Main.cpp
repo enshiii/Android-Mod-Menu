@@ -32,6 +32,8 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
     const char *features[] = {
             OBFUSCATE("0_Toggle_No Item Delay"),
             OBFUSCATE("1_Toggle_No Cast Time"),
+            OBFUSCATE("2_Toggle_No Skill Delay"),
+            OBFUSCATE("3_Toggle_No Cast Animation")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -61,6 +63,33 @@ void hook_setItemDelay(void *instance, int type) {
     }
 }
 
+// RVA: 0x21A8628 Offset: 0x21A4628 VA: 0x21A8628
+// private void SkillCastAnimation(Skill skl, int targetID) { }
+std::atomic<bool> g_skillCastAnimBypass{false};
+std::atomic<bool> g_skillCastAnimPulsing{false};
+void (*orig_SkillCastAnimation)(void *instance, void *skl, int targetID) = nullptr;
+void hook_SkillCastAnimation(void *instance, void *skl, int targetID) {
+    if (g_skillCastAnimBypass.load(std::memory_order_acquire)) {
+        return; // Skip animation during freeze pulse
+    }
+    if (orig_SkillCastAnimation != nullptr) {
+        orig_SkillCastAnimation(instance, skl, targetID);
+    }
+}
+
+void trigger_skill_cast_anim_pulse(int holdMs = 150) {
+    g_skillCastAnimBypass.store(true, std::memory_order_release);
+    if (g_skillCastAnimPulsing.exchange(true, std::memory_order_acq_rel)) {
+        return; // Sudah ada thread pulse yang berjalan; perpanjang saja durasinya
+    }
+
+    std::thread([holdMs]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
+        g_skillCastAnimBypass.store(false, std::memory_order_release);
+        g_skillCastAnimPulsing.store(false, std::memory_order_release);
+    }).detach();
+}
+
 bool isNoCastTimeEnabled = false;
 // RVA: 0x249394C Offset: 0x248F94C VA: 0x249394C
 // public int getCastTime(Skill skill, int useSspd) { }
@@ -88,6 +117,20 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             // public int getCastTime(Skill skill, int useSspd) { }
             // ARM64: mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x249394C", "00 00 80 52 C0 03 5F D6", boolean);
+            break;
+        case 2:
+            // RVA: 0x24950F4 Offset: 0x24910F4 VA: 0x24950F4
+            // public int getDelayTime(Skill skill, int useSspd) { }
+            // ARM64: mov w0, #0; ret
+            PATCH_SWITCH(targetLibName, "0x24950F4", "00 00 80 52 C0 03 5F D6", boolean);
+            break;
+        case 3:
+            if (boolean != 0) {
+                // Freeze pulse sebentar (150 ms) lalu otomatis balik ke 0 (false)
+                trigger_skill_cast_anim_pulse(150);
+            } else {
+                g_skillCastAnimBypass.store(false, std::memory_order_release);
+            }
             break;
         
         default:
