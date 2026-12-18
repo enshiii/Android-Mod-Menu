@@ -111,8 +111,8 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case 0:
             isSetItemDelayEnabled = boolean;
             // Offset dari dump: public void setItemDelay(int type) -> Offset: 0x21A8938 (RVA: 0x21AC938)
-            /*PATCH_SWITCH(targetLibName, "0x21A8938", "C0 03 5F D6", boolean);
-            break;*/
+            PATCH_SWITCH(targetLibName, "0x21AC938", "C0 03 5F D6", boolean);
+            break;
         case 4:
             if (boolean) {
                 // offset, hex
@@ -197,10 +197,10 @@ void hack_thread() {
     // Opsional DobbyHook untuk setItemDelay (Offset: 0x21A8938).
     // Jika PATCH_SWITCH di case 0 sudah cukup, Anda bisa mengomentari blok DobbyHook di bawah ini
     // agar tidak double-hook pada alamat yang sama.
-    void *setItemDelayAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8938"));
+    /*void *setItemDelayAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8938"));
     if (setItemDelayAddr != nullptr) {
         DobbyHook(setItemDelayAddr, (void *)hook_setItemDelay, (void **)&orig_setItemDelay);
-    }
+    }*/
 
     //Il2Cpp: Use RVA offset
     StartInvcibility = (void (*)(void *, float)) getAbsoluteAddress(targetLibName, OBFUSCATE("0x107A3BC"));
