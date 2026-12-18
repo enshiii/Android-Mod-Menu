@@ -154,9 +154,12 @@ void hack_thread() {
     // agar tidak double-hook pada alamat yang sama
 
     //Il2Cpp: Use RVA offset
-    void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
+        void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
+    LOGI(OBFUSCATE("skillCastAnimAddr: %p"), skillCastAnimAddr);
     if (skillCastAnimAddr != nullptr) {
         DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
+    }
+(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
     }
 #elif defined(__arm__)
     //Put your code here if you want the code to be compiled for armv7 only
