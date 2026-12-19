@@ -64,9 +64,9 @@ std::atomic<bool> g_gmSpeedOverrideEnabled{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
 
 std::atomic<bool> g_logMapWarp{false};
-std::atomic<int32_t> g_lastWarpAreaId{INT32_MIN};
-std::atomic<int32_t> g_lastWarpX{INT32_MIN};
-std::atomic<int32_t> g_lastWarpZ{INT32_MIN};
+std::atomic<int32_t> g_lastAreaId{INT32_MIN};
+std::atomic<int32_t> g_lastPosX{INT32_MIN};
+std::atomic<int32_t> g_lastPosZ{INT32_MIN};
 
 // RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
 // public static Player get_Instance() { }
@@ -76,9 +76,13 @@ void *(*orig_Player_get_Instance)() = nullptr;
 // public void Move() { }
 void (*orig_Player_Move)(void *instance) = nullptr;
 
-// RVA: 0x28D42C4 Offset: 0x28D02C4 VA: 0x28D42C4
-// public void setWarp(int areaID, int warpX, int warpZ) { }
-void (*orig_setWarp)(void *instance, int areaID, int warpX, int warpZ) = nullptr;
+// RVA: 0x208DA84 Offset: 0x2089A84 VA: 0x208DA84
+// public void ChangeArea(int areaID, int posx, int posz) { }
+void (*orig_ChangeArea)(void *instance, int areaID, int posx, int posz) = nullptr;
+
+// RVA: 0x210EC30 Offset: 0x210AC30 VA: 0x210EC30
+// public void areaChange(int areaID, int posx, int posz) { }
+void (*orig_areaChange)(void *instance, int areaID, int posx, int posz) = nullptr;
 
 static bool is_valid_player_ptr(void *instance, uintptr_t &outAddr) {
 #if defined(__aarch64__)
@@ -169,19 +173,30 @@ void hook_Player_Move(void *instance) {
     }
 }
 
-void hook_setWarp(void *instance, int areaID, int warpX, int warpZ) {
-    g_lastWarpAreaId.store(areaID, std::memory_order_release);
-    g_lastWarpX.store(warpX, std::memory_order_release);
-    g_lastWarpZ.store(warpZ, std::memory_order_release);
+static void record_and_log_area(const char *tag, void *instance, int areaID, int posx, int posz) {
+    g_lastAreaId.store(areaID, std::memory_order_release);
+    g_lastPosX.store(posx, std::memory_order_release);
+    g_lastPosZ.store(posz, std::memory_order_release);
 
     if (g_logMapWarp.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("setWarp inst=0x%llx areaID=%d warpX=%d warpZ=%d"),
+        LOGI(OBFUSCATE("MapInfo %s inst=0x%llx areaID=%d warpX=%d warpZ=%d"),
+             tag,
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
-             areaID, warpX, warpZ);
+             areaID, posx, posz);
     }
+}
 
-    if (orig_setWarp != nullptr) {
-        orig_setWarp(instance, areaID, warpX, warpZ);
+void hook_ChangeArea(void *instance, int areaID, int posx, int posz) {
+    record_and_log_area("ChangeArea", instance, areaID, posx, posz);
+    if (orig_ChangeArea != nullptr) {
+        orig_ChangeArea(instance, areaID, posx, posz);
+    }
+}
+
+void hook_areaChange(void *instance, int areaID, int posx, int posz) {
+    record_and_log_area("areaChange", instance, areaID, posx, posz);
+    if (orig_areaChange != nullptr) {
+        orig_areaChange(instance, areaID, posx, posz);
     }
 }
 
@@ -339,10 +354,10 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case 8: {
             g_logMapWarp.store(boolean, std::memory_order_release);
             if (boolean) {
-                LOGI(OBFUSCATE("setWarp log enabled (last areaID=%d warpX=%d warpZ=%d)"),
-                     g_lastWarpAreaId.load(std::memory_order_acquire),
-                     g_lastWarpX.load(std::memory_order_acquire),
-                     g_lastWarpZ.load(std::memory_order_acquire));
+                LOGI(OBFUSCATE("MapInfo log enabled (last areaID=%d warpX=%d warpZ=%d)"),
+                     g_lastAreaId.load(std::memory_order_acquire),
+                     g_lastPosX.load(std::memory_order_acquire),
+                     g_lastPosZ.load(std::memory_order_acquire));
             }
             break;
         }
@@ -373,12 +388,20 @@ void hack_thread() {
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_Player_Move)));
     }
 
-    void *setWarpAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28D42C4"));
-    if (setWarpAddr != nullptr) {
-        int retWarp = DobbyHook(setWarpAddr, (void *)hook_setWarp, (void **)&orig_setWarp);
-        LOGI(OBFUSCATE("DobbyHook setWarp ret=%d orig=0x%llx"),
-             retWarp,
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_setWarp)));
+    void *changeAreaAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208DA84"));
+    if (changeAreaAddr != nullptr) {
+        int retChange = DobbyHook(changeAreaAddr, (void *)hook_ChangeArea, (void **)&orig_ChangeArea);
+        LOGI(OBFUSCATE("DobbyHook ChangeArea ret=%d orig=0x%llx"),
+             retChange,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_ChangeArea)));
+    }
+
+    void *areaChangeAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x210EC30"));
+    if (areaChangeAddr != nullptr) {
+        int retAreaChange = DobbyHook(areaChangeAddr, (void *)hook_areaChange, (void **)&orig_areaChange);
+        LOGI(OBFUSCATE("DobbyHook areaChange ret=%d orig=0x%llx"),
+             retAreaChange,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_areaChange)));
     }
 
     void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
