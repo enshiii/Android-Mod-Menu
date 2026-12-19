@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <dlfcn.h>
+#include <cstdint>
 #include "Includes/Logger.h"
 #include "Includes/obfuscate.h"
 #include "Includes/Utils.hpp"
@@ -28,7 +29,9 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
             OBFUSCATE("3_Toggle_No Skill Motion"),
-            OBFUSCATE("4_SeekBar_MonsterToAttack Repeat_1_100")
+            OBFUSCATE("4_SeekBar_MonsterToAttack Repeat_1_100"),
+            OBFUSCATE("5_SeekBar_SkillUse Repeat_1_100"),
+            OBFUSCATE("6_Toggle_Log SkillUse")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -74,6 +77,42 @@ void hook_MonsterToAttack(void *instance, int monsterID, int skillID) {
     inCall = true;
     for (int i = 0; i < repeatCount; ++i) {
         orig_MonsterToAttack(instance, monsterID, skillID);
+    }
+    inCall = false;
+}
+
+// RVA: 0x208CBFC Offset: 0x2088BFC VA: 0x208CBFC
+// public void SkillUse(short skillID, sbyte skillLv, int targetUUID, sbyte targetKind) { }
+std::atomic<int> g_skillUseRepeat{1};
+std::atomic<bool> g_logSkillUse{false};
+void (*orig_SkillUse)(void *instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) = nullptr;
+
+void hook_SkillUse(void *instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
+    static thread_local bool inCall = false;
+
+    if (orig_SkillUse == nullptr) {
+        return;
+    }
+
+    if (inCall) {
+        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
+        return;
+    }
+
+    if (g_logSkillUse.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkillUse id=%d lv=%d target=%d kind=%d"), skillID, skillLv, targetUUID, targetKind);
+    }
+
+    int repeatCount = g_skillUseRepeat.load(std::memory_order_acquire);
+    if (repeatCount < 1) {
+        repeatCount = 1;
+    } else if (repeatCount > 100) {
+        repeatCount = 100;
+    }
+
+    inCall = true;
+    for (int i = 0; i < repeatCount; ++i) {
+        orig_SkillUse(instance, skillID, skillLv, targetUUID, targetKind);
     }
     inCall = false;
 }
@@ -133,6 +172,16 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             g_monsterAttackRepeat.store(v, std::memory_order_release);
             break;
         }
+        case 5: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 100) v = 100;
+            g_skillUseRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 6:
+            g_logSkillUse.store(boolean, std::memory_order_release);
+            break;
         default:
             break;
     }
@@ -148,6 +197,12 @@ void hack_thread() {
     if (monsterAttackAddr != nullptr) {
         int ret = DobbyHook(monsterAttackAddr, (void *)hook_MonsterToAttack, (void **)&orig_MonsterToAttack);
         LOGI(OBFUSCATE("DobbyHook MonsterToAttack ret=%d orig=%p"), ret, orig_MonsterToAttack);
+    }
+
+    void *skillUseAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CBFC"));
+    if (skillUseAddr != nullptr) {
+        int ret = DobbyHook(skillUseAddr, (void *)hook_SkillUse, (void **)&orig_SkillUse);
+        LOGI(OBFUSCATE("DobbyHook SkillUse ret=%d orig=%p"), ret, orig_SkillUse);
     }
 #elif defined(__arm__)
     // Put your code here if you want the code to be compiled for armv7 only
