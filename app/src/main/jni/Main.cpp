@@ -29,8 +29,10 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
             OBFUSCATE("3_Toggle_No Skill Motion"),
-            OBFUSCATE("4_SeekBar_MonsterToAttack Repeat_1_100"),
-            OBFUSCATE("5_SeekBar_SkillUse Repeat_1_5")
+            OBFUSCATE("4_Toggle_Walkthrough Wall"),
+            OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
+            OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
+            
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -49,6 +51,30 @@ bool btnPressed = false;
 // Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
+// com.asobimo.iruna.Model.Player -> public bool isFly; // 0xB4
+constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
+std::atomic<bool> g_playerIsFly{false};
+std::atomic<uintptr_t> g_lastPlayerInstance{0};
+
+static bool apply_player_is_fly(void *instance, bool enable) {
+#if defined(__aarch64__)
+    if (instance == nullptr) {
+        return false;
+    }
+    uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
+    if (addr < 0x10000) {
+        return false;
+    }
+    auto *isFlyPtr = reinterpret_cast<uint8_t *>(addr + PLAYER_IS_FLY_OFFSET);
+    *isFlyPtr = enable ? 1 : 0;
+    return true;
+#else
+    (void)instance;
+    (void)enable;
+    return false;
+#endif
+}
+
 // RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
 // public void MonsterToAttack(int monsterID, int skillID) { }
 std::atomic<int> g_monsterAttackRepeat{1};
@@ -59,6 +85,13 @@ void hook_MonsterToAttack(void *instance, int monsterID, int skillID) {
 
     if (orig_MonsterToAttack == nullptr) {
         return;
+    }
+
+    if (instance != nullptr) {
+        g_lastPlayerInstance.store(reinterpret_cast<uintptr_t>(instance), std::memory_order_release);
+        if (g_playerIsFly.load(std::memory_order_acquire)) {
+            apply_player_is_fly(instance, true);
+        }
     }
 
     if (inCall) {
@@ -90,6 +123,13 @@ void hook_SkillUse(void *instance, int16_t skillID, int8_t skillLv, int32_t targ
 
     if (orig_SkillUse == nullptr) {
         return;
+    }
+
+    if (instance != nullptr) {
+        g_lastPlayerInstance.store(reinterpret_cast<uintptr_t>(instance), std::memory_order_release);
+        if (g_playerIsFly.load(std::memory_order_acquire)) {
+            apply_player_is_fly(instance, true);
+        }
     }
 
     if (inCall) {
@@ -159,18 +199,26 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             // public int getSkillMotion(int skillID) -> mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24B5150", "00 00 80 52 C0 03 5F D6", boolean);
             break;
-        case 4: {
+        case 5: {
             int v = value;
             if (v < 1) v = 1;
             if (v > 100) v = 100;
             g_monsterAttackRepeat.store(v, std::memory_order_release);
             break;
         }
-        case 5: {
+        case 6: {
             int v = value;
             if (v < 1) v = 1;
             if (v > 5) v = 5;
             g_skillUseRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 4: {
+            g_playerIsFly.store(boolean, std::memory_order_release);
+            uintptr_t lastInst = g_lastPlayerInstance.load(std::memory_order_acquire);
+            if (lastInst != 0) {
+                apply_player_is_fly(reinterpret_cast<void *>(lastInst), boolean);
+            }
             break;
         }
         default:
