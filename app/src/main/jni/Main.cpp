@@ -11,6 +11,7 @@
 #include <iostream>
 #include <dlfcn.h>
 #include <cstdint>
+#include <climits>
 #include "Includes/Logger.h"
 #include "Includes/obfuscate.h"
 #include "Includes/Utils.hpp"
@@ -33,6 +34,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
             OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
             OBFUSCATE("7_SeekBar_GM Speed_1_10"),
+            OBFUSCATE("8_Toggle_Log Map Info"),
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -56,10 +58,19 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 // com.asobimo.iruna.Model.Player -> public float m_gmSpeed; // 0x258
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
+// Placeholder offset — GANTI dengan hasil dump.cs (MapManager / FieldManager / Player)
+constexpr uintptr_t MAP_AREA_ID_OFFSET = 0x0;
+constexpr uintptr_t MAP_WARP_X_OFFSET  = 0x0;
+constexpr uintptr_t MAP_WARP_Z_OFFSET  = 0x0;
+
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
 std::atomic<bool> g_gmSpeedOverrideEnabled{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
+std::atomic<uintptr_t> g_lastMapInstance{0};
+
+std::atomic<bool> g_logMapChanges{false};
+std::atomic<int32_t> g_lastLoggedAreaId{INT32_MIN};
 
 // RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
 // public static Player get_Instance() { }
@@ -85,6 +96,44 @@ static bool is_valid_player_ptr(void *instance, uintptr_t &outAddr) {
     (void)outAddr;
     return false;
 #endif
+}
+
+static bool read_i32_safe(uintptr_t base, uintptr_t offset, int32_t &out) {
+#if defined(__aarch64__)
+    if (base < 0x10000) {
+        return false;
+    }
+    uintptr_t ptr = base + offset;
+    if (ptr < base) {
+        return false;
+    }
+    std::memcpy(&out, reinterpret_cast<const void *>(ptr), sizeof(int32_t));
+    return true;
+#else
+    (void)base;
+    (void)offset;
+    (void)out;
+    return false;
+#endif
+}
+
+static void log_map_info(uintptr_t mapBase, bool forcePrint) {
+    if (MAP_AREA_ID_OFFSET == 0 && MAP_WARP_X_OFFSET == 0 && MAP_WARP_Z_OFFSET == 0) {
+        return;
+    }
+    int32_t areaId = 0, warpX = 0, warpZ = 0;
+    if (!read_i32_safe(mapBase, MAP_AREA_ID_OFFSET, areaId) ||
+        !read_i32_safe(mapBase, MAP_WARP_X_OFFSET, warpX) ||
+        !read_i32_safe(mapBase, MAP_WARP_Z_OFFSET, warpZ)) {
+        return;
+    }
+
+    int32_t prevArea = g_lastLoggedAreaId.load(std::memory_order_acquire);
+    if (forcePrint || areaId != prevArea) {
+        g_lastLoggedAreaId.store(areaId, std::memory_order_release);
+        LOGI(OBFUSCATE("MapInfo base=%p areaID=%d warpX=%d warpZ=%d"),
+             reinterpret_cast<void *>(mapBase), areaId, warpX, warpZ);
+    }
 }
 
 static bool apply_player_is_fly(void *instance, bool enable) {
@@ -141,6 +190,13 @@ static void sync_player_fields(void *instance) {
 
 void hook_Player_Move(void *instance) {
     sync_player_fields(instance);
+    if (g_logMapChanges.load(std::memory_order_acquire)) {
+        uintptr_t mapBase = g_lastMapInstance.load(std::memory_order_acquire);
+        if (mapBase < 0x10000) {
+            mapBase = reinterpret_cast<uintptr_t>(instance);
+        }
+        log_map_info(mapBase, false);
+    }
     if (orig_Player_Move != nullptr) {
         orig_Player_Move(instance);
     }
@@ -291,6 +347,18 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
                 apply_player_gm_speed(player, speed);
             }
             LOGI(OBFUSCATE("GM Speed (m_gmSpeed) val=%d player=%p"), v, player);
+            break;
+        }
+        case 8: {
+            g_logMapChanges.store(boolean, std::memory_order_release);
+            if (boolean) {
+                uintptr_t mapBase = g_lastMapInstance.load(std::memory_order_acquire);
+                if (mapBase < 0x10000) {
+                    void *player = resolve_player_instance();
+                    mapBase = reinterpret_cast<uintptr_t>(player);
+                }
+                log_map_info(mapBase, true);
+            }
             break;
         }
         default:
