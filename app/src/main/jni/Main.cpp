@@ -28,7 +28,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("0_Toggle_No Item Delay"),
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
-            OBFUSCATE("3_Toggle_Cast Return Burst (2.5s)")
+            OBFUSCATE("3_Toggle_Motion Return Burst (2.5s)")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -48,9 +48,9 @@ bool btnPressed = false;
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
 std::atomic<bool> g_returnBurstEnabled{false};
-std::atomic<bool> g_traceSkillPipeline{false};
-std::atomic<int64_t> g_castBurstUntilMs{0};
-std::atomic<int64_t> g_usingBurstUntilMs{0};
+std::atomic<bool> g_traceMotionPipeline{false};
+std::atomic<int64_t> g_isMotionBurstUntilMs{0};
+std::atomic<int64_t> g_updateMotionBurstUntilMs{0};
 
 constexpr int64_t kBurstDurationMs = 2500; // Durasi return sebelum balik normal
 
@@ -66,51 +66,48 @@ static bool consume_burst_window(std::atomic<int64_t> &until_ms) {
     int64_t now = now_steady_ms();
     int64_t deadline = until_ms.load(std::memory_order_acquire);
     if (deadline == 0) {
-        // Mulai jendela saat pertama kali terpanggil setelah toggle ON
         until_ms.store(now + kBurstDurationMs, std::memory_order_release);
         return true;
     }
     if (now <= deadline) {
         return true;
     }
-    // Sudah lewat beberapa detik -> reset agar balik normal
     until_ms.store(-1, std::memory_order_release);
     return false;
 }
 
-// RVA: 0x21A8628 Offset: 0x21A4628 VA: 0x21A8628
-// private void SkillCastAnimation(Skill skl, int targetID) { }
-void (*orig_SkillCastAnimation)(void *instance, void *skl, int targetID) = nullptr;
+// RVA: 0x21AA848 Offset: 0x21A6848 VA: 0x21AA848
+// public bool isAttackMotion() { }
+bool (*orig_isAttackMotion)(void *instance) = nullptr;
 
-// RVA: 0x21AF974 Offset: 0x21AB974 VA: 0x21AF974
-// private void setUsingSkill(Skill skl, int sklLv, int targetID) { }
-void (*orig_setUsingSkill)(void *instance, void *skl, int sklLv, int targetID) = nullptr;
+// RVA: 0x21A1AF4 Offset: 0x219DAF4 VA: 0x21A1AF4
+// private void UpdateAttackMotion() { }
+void (*orig_UpdateAttackMotion)(void *instance) = nullptr;
 
-void hook_SkillCastAnimation(void *instance, void *skl, int targetID) {
-    bool skip = consume_burst_window(g_castBurstUntilMs);
-    if (g_traceSkillPipeline.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkillCastAnimation inst=%p skl=%p target=%d skip=%d"),
-             instance, skl, targetID, skip ? 1 : 0);
+bool hook_isAttackMotion(void *instance) {
+    bool bypass = consume_burst_window(g_isMotionBurstUntilMs);
+    if (g_traceMotionPipeline.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("isAttackMotion inst=%p bypass=%d"), instance, bypass ? 1 : 0);
     }
-    if (skip) {
-        return;
+    if (bypass) {
+        return false;
     }
-    if (orig_SkillCastAnimation != nullptr) {
-        orig_SkillCastAnimation(instance, skl, targetID);
+    if (orig_isAttackMotion != nullptr) {
+        return orig_isAttackMotion(instance);
     }
+    return false;
 }
 
-void hook_setUsingSkill(void *instance, void *skl, int sklLv, int targetID) {
-    bool skip = consume_burst_window(g_usingBurstUntilMs);
-    if (g_traceSkillPipeline.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("setUsingSkill inst=%p skl=%p lv=%d target=%d skip=%d"),
-             instance, skl, sklLv, targetID, skip ? 1 : 0);
+void hook_UpdateAttackMotion(void *instance) {
+    bool skip = consume_burst_window(g_updateMotionBurstUntilMs);
+    if (g_traceMotionPipeline.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("UpdateAttackMotion inst=%p skip=%d"), instance, skip ? 1 : 0);
     }
     if (skip) {
         return;
     }
-    if (orig_setUsingSkill != nullptr) {
-        orig_setUsingSkill(instance, skl, sklLv, targetID);
+    if (orig_UpdateAttackMotion != nullptr) {
+        orig_UpdateAttackMotion(instance);
     }
 }
 
@@ -118,7 +115,7 @@ bool isSetItemDelayEnabled = false;
 void (*orig_setItemDelay)(void *instance, int type) = nullptr;
 void hook_setItemDelay(void *instance, int type) {
     if (isSetItemDelayEnabled) {
-        return; // Skip delay call when toggle is ON
+        return;
     }
     if (orig_setItemDelay != nullptr) {
         orig_setItemDelay(instance, type);
@@ -131,7 +128,7 @@ bool isNoCastTimeEnabled = false;
 int (*orig_getCastTime)(void *instance, void *skill, int useSspd) = nullptr;
 int hook_getCastTime(void *instance, void *skill, int useSspd) {
     if (isNoCastTimeEnabled) {
-        return 0; // Instant cast when toggle is ON
+        return 0;
     }
     if (orig_getCastTime != nullptr) {
         return orig_getCastTime(instance, skill, useSspd);
@@ -159,14 +156,13 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             break;
         case 3: {
             g_returnBurstEnabled.store(boolean, std::memory_order_release);
-            g_traceSkillPipeline.store(boolean, std::memory_order_release);
+            g_traceMotionPipeline.store(boolean, std::memory_order_release);
             if (boolean) {
-                // Arm ulang jendela setiap kali toggle dinyalakan
-                g_castBurstUntilMs.store(0, std::memory_order_release);
-                g_usingBurstUntilMs.store(0, std::memory_order_release);
+                g_isMotionBurstUntilMs.store(0, std::memory_order_release);
+                g_updateMotionBurstUntilMs.store(0, std::memory_order_release);
             } else {
-                g_castBurstUntilMs.store(-1, std::memory_order_release);
-                g_usingBurstUntilMs.store(-1, std::memory_order_release);
+                g_isMotionBurstUntilMs.store(-1, std::memory_order_release);
+                g_updateMotionBurstUntilMs.store(-1, std::memory_order_release);
             }
             break;
         }
@@ -177,20 +173,20 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
 
 void hack_thread() {
     while (!isLibraryLoaded(targetLibName)) {
-        sleep(1); // Wait for target lib be loaded.
+        sleep(1);
     }
 
 #if defined(__aarch64__)
-    void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
-    if (skillCastAnimAddr != nullptr) {
-        int retCast = DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
-        LOGI(OBFUSCATE("DobbyHook skillCastAnim ret=%d orig=%p"), retCast, orig_SkillCastAnimation);
+    void *isAttackMotionAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AA848"));
+    if (isAttackMotionAddr != nullptr) {
+        int retMotion = DobbyHook(isAttackMotionAddr, (void *)hook_isAttackMotion, (void **)&orig_isAttackMotion);
+        LOGI(OBFUSCATE("DobbyHook isAttackMotion ret=%d orig=%p"), retMotion, orig_isAttackMotion);
     }
 
-    void *setUsingSkillAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AF974"));
-    if (setUsingSkillAddr != nullptr) {
-        int retUsing = DobbyHook(setUsingSkillAddr, (void *)hook_setUsingSkill, (void **)&orig_setUsingSkill);
-        LOGI(OBFUSCATE("DobbyHook setUsingSkill ret=%d orig=%p"), retUsing, orig_setUsingSkill);
+    void *updateAttackMotionAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A1AF4"));
+    if (updateAttackMotionAddr != nullptr) {
+        int retUpdate = DobbyHook(updateAttackMotionAddr, (void *)hook_UpdateAttackMotion, (void **)&orig_UpdateAttackMotion);
+        LOGI(OBFUSCATE("DobbyHook UpdateAttackMotion ret=%d orig=%p"), retUpdate, orig_UpdateAttackMotion);
     }
 #elif defined(__arm__)
     // Put your code here if you want the code to be compiled for armv7 only
