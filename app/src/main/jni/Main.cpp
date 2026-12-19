@@ -34,7 +34,8 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
             OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
             OBFUSCATE("7_SeekBar_GM Speed_1_10"),
-            OBFUSCATE("8_Button_Warp (8000, 12800, 3840)"),
+            OBFUSCATE("8_Button_Wind Ark(use tp town first)"),
+            OBFUSCATE("9_Button_Wind Ark Boss"),
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -58,10 +59,15 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 // com.asobimo.iruna.Model.Player -> public float m_gmSpeed; // 0x258
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
-// Target setWarp parameters
-constexpr int32_t TARGET_WARP_AREA_ID = 8000;
-constexpr int32_t TARGET_WARP_X       = 5000;
-constexpr int32_t TARGET_WARP_Z       = 5000;
+// Target setWarp parameters (Button 8)
+constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
+constexpr int32_t TARGET_WARP8_X       = 5000;
+constexpr int32_t TARGET_WARP8_Z       = 5000;
+
+// Target setWarp parameters (Button 9)
+constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
+constexpr int32_t TARGET_WARP9_X       = 5000;
+constexpr int32_t TARGET_WARP9_Z       = 5000;
 
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
@@ -359,7 +365,11 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             break;
         }
         case 8: {
-            call_set_warp(TARGET_WARP_AREA_ID, TARGET_WARP_X, TARGET_WARP_Z);
+            call_set_warp(TARGET_WARP8_AREA_ID, TARGET_WARP8_X, TARGET_WARP8_Z);
+            break;
+        }
+        case 9: {
+            call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
             break;
         }
         default:
