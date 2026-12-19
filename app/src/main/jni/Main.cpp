@@ -33,7 +33,8 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("0_Toggle_No Item Delay"),
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
-            OBFUSCATE("3_Toggle_No Cast Animation")
+            OBFUSCATE("3_Toggle_No Cast Animation"),
+            OBFUSCATE("4_Toggle_Log Using Skill"),
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -72,13 +73,27 @@ void hook_SkillCastAnimation(void *instance, void *skl, int targetID) {
     LOGI(OBFUSCATE("hook_SkillCastAnimation hit inst=%p skl=%p target=%d bypass=%d"),
          instance, skl, targetID, bypass ? 1 : 0);
 
-    if (bypass) {
-        return; // Skip animation when toggle is ON (mode hold untuk tes)
-    }
+    // Jangan return kosong di mode normal agar rantai ke setUsingSkill tidak terputus;
+    // jika ingin tes bypass, aktifkan hanya setelah dipastikan skill tetap jalan.
     if (orig_SkillCastAnimation != nullptr) {
         orig_SkillCastAnimation(instance, skl, targetID);
     }
 }
+
+// RVA: 0x21AF974 Offset: 0x21AB974 VA: 0x21AF974
+// private void setUsingSkill(Skill skl, int sklLv, int targetID) { }
+std::atomic<bool> g_logUsingSkill{false};
+void (*orig_setUsingSkill)(void *instance, void *skl, int sklLv, int targetID) = nullptr;
+void hook_setUsingSkill(void *instance, void *skl, int sklLv, int targetID) {
+    if (g_logUsingSkill.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("setUsingSkill inst=%p skl=%p lv=%d target=%d"),
+             instance, skl, sklLv, targetID);
+    }
+    if (orig_setUsingSkill != nullptr) {
+        orig_setUsingSkill(instance, skl, sklLv, targetID);
+    }
+}
+
 
 
 bool isNoCastTimeEnabled = false;
@@ -117,8 +132,11 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             break;
         case 3:
             g_skillCastAnimBypass.store(boolean != 0, std::memory_order_release);
-            LOGI(OBFUSCATE("Changes feat 3 (SkillCastAnimation) = %d"), boolean != 0 ? 1 : 0);
             break;
+        case 4:
+            g_logUsingSkill.store(boolean != 0, std::memory_order_release);
+            break;
+
 
         
         default:
@@ -142,11 +160,18 @@ void hack_thread() {
     // agar tidak double-hook pada alamat yang sama
 
     //Il2Cpp: Use RVA offset
-                void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
+                    void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A4628"));
     LOGI(OBFUSCATE("skillCastAnimAddr: %p"), skillCastAnimAddr);
     if (skillCastAnimAddr != nullptr) {
         int hookRet = DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
         LOGI(OBFUSCATE("DobbyHook skillCastAnim ret=%d orig=%p"), hookRet, orig_SkillCastAnimation);
+    }
+
+    void *setUsingSkillAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AB974"));
+    LOGI(OBFUSCATE("setUsingSkillAddr: %p"), setUsingSkillAddr);
+    if (setUsingSkillAddr != nullptr) {
+        int hookRet = DobbyHook(setUsingSkillAddr, (void *)hook_setUsingSkill, (void **)&orig_setUsingSkill);
+        LOGI(OBFUSCATE("DobbyHook setUsingSkill ret=%d orig=%p"), hookRet, orig_setUsingSkill);
     }
 
 
