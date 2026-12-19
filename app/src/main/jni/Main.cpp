@@ -107,6 +107,14 @@ bool (*orig_checkScriptSkip)(void *instance) = nullptr;
 // public bool GetSkipFlg() { }
 bool (*orig_GetSkipFlg)(void *instance) = nullptr;
 
+// RVA: 0x2818530 Offset: 0x2814530 VA: 0x2818530
+// public void skipStartSet() { }
+void (*orig_skipStartSet)(void *instance) = nullptr;
+
+// RVA: 0x27EEE54 Offset: 0x27EAE54 VA: 0x27EEE54
+// private void Script_COM_SKIP_MODE(ref ScriptRunContext ctx) { }
+void (*orig_Script_COM_SKIP_MODE)(void *instance, void *ctx) = nullptr;
+
 static bool is_valid_ptr(void *instance, uintptr_t &outAddr) {
 #if defined(__aarch64__)
     if (instance == nullptr) {
@@ -243,7 +251,6 @@ void hook_setScriptSkip(void *instance, bool skip) {
     }
 }
 
-
 void hook_TestSkip(void *instance) {
     uintptr_t addr = 0;
     if (is_valid_ptr(instance, addr)) {
@@ -259,9 +266,6 @@ bool hook_checkScriptSkip(void *instance) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    if (g_skipEventBoss.load(std::memory_order_acquire)) {
-        return true;
-    }
     return orig_checkScriptSkip ? orig_checkScriptSkip(instance) : false;
 }
 
@@ -270,10 +274,28 @@ bool hook_GetSkipFlg(void *instance) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    if (g_skipEventBoss.load(std::memory_order_acquire)) {
-        return true;
-    }
     return orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
+}
+
+void hook_skipStartSet(void *instance) {
+    if (g_skipEventBoss.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkipLog skipStartSet inst=0x%llx"),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)));
+    }
+    if (orig_skipStartSet != nullptr) {
+        orig_skipStartSet(instance);
+    }
+}
+
+void hook_Script_COM_SKIP_MODE(void *instance, void *ctx) {
+    if (g_skipEventBoss.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkipLog Script_COM_SKIP_MODE inst=0x%llx ctx=0x%llx"),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(ctx)));
+    }
+    if (orig_Script_COM_SKIP_MODE != nullptr) {
+        orig_Script_COM_SKIP_MODE(instance, ctx);
+    }
 }
 
 // RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
@@ -438,7 +460,7 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case 10: {
             g_skipEventBoss.store(boolean, std::memory_order_release);
             uintptr_t menuInst = g_lastScriptMenuInstance.load(std::memory_order_acquire);
-            LOGI(OBFUSCATE("Skip Event Boss en=%d menuInst=0x%llx"),
+            LOGI(OBFUSCATE("Skip Event Boss monitor en=%d menuInst=0x%llx"),
                  boolean ? 1 : 0,
                  static_cast<unsigned long long>(menuInst));
             break;
@@ -511,6 +533,22 @@ void hack_thread() {
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_GetSkipFlg)));
     }
 
+    void *skipStartSetAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x2818530"));
+    if (skipStartSetAddr != nullptr) {
+        int ret = DobbyHook(skipStartSetAddr, (void *)hook_skipStartSet, (void **)&orig_skipStartSet);
+        LOGI(OBFUSCATE("DobbyHook skipStartSet ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_skipStartSet)));
+    }
+
+    void *scriptSkipModeAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x27EEE54"));
+    if (scriptSkipModeAddr != nullptr) {
+        int ret = DobbyHook(scriptSkipModeAddr, (void *)hook_Script_COM_SKIP_MODE, (void **)&orig_Script_COM_SKIP_MODE);
+        LOGI(OBFUSCATE("DobbyHook Script_COM_SKIP_MODE ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_Script_COM_SKIP_MODE)));
+    }
+
     void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
     if (monsterAttackAddr != nullptr) {
         int ret = DobbyHook(monsterAttackAddr, (void *)hook_MonsterToAttack, (void **)&orig_MonsterToAttack);
@@ -519,21 +557,4 @@ void hack_thread() {
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_MonsterToAttack)));
     }
 
-    void *skillUseAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CBFC"));
-    if (skillUseAddr != nullptr) {
-        int ret = DobbyHook(skillUseAddr, (void *)hook_SkillUse, (void **)&orig_SkillUse);
-        LOGI(OBFUSCATE("DobbyHook SkillUse ret=%d orig=0x%llx"),
-             ret,
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_SkillUse)));
-    }
-#elif defined(__arm__)
-    // Put your code here if you want the code to be compiled for armv7 only
-#endif
-
-    LOGI(OBFUSCATE("Done"));
-}
-
-__attribute__((constructor))
-void lib_main() {
-    std::thread(hack_thread).detach();
-}
+    v
