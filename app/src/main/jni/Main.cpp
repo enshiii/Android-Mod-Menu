@@ -557,4 +557,21 @@ void hack_thread() {
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_MonsterToAttack)));
     }
 
-    v
+    void *skillUseAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CBFC"));
+    if (skillUseAddr != nullptr) {
+        int ret = DobbyHook(skillUseAddr, (void *)hook_SkillUse, (void **)&orig_SkillUse);
+        LOGI(OBFUSCATE("DobbyHook SkillUse ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_SkillUse)));
+    }
+#elif defined(__arm__)
+    // Put your code here if you want the code to be compiled for armv7 only
+#endif
+
+    LOGI(OBFUSCATE("Done"));
+}
+
+__attribute__((constructor))
+void lib_main() {
+    std::thread(hack_thread).detach();
+}
