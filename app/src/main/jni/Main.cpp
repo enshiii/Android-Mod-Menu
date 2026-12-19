@@ -66,29 +66,20 @@ void hook_setItemDelay(void *instance, int type) {
 // RVA: 0x21A8628 Offset: 0x21A4628 VA: 0x21A8628
 // private void SkillCastAnimation(Skill skl, int targetID) { }
 std::atomic<bool> g_skillCastAnimBypass{false};
-std::atomic<bool> g_skillCastAnimPulsing{false};
 void (*orig_SkillCastAnimation)(void *instance, void *skl, int targetID) = nullptr;
 void hook_SkillCastAnimation(void *instance, void *skl, int targetID) {
-    if (g_skillCastAnimBypass.load(std::memory_order_acquire)) {
-        return; // Skip animation during freeze pulse
+    bool bypass = g_skillCastAnimBypass.load(std::memory_order_acquire);
+    LOGI(OBFUSCATE("hook_SkillCastAnimation hit inst=%p skl=%p target=%d bypass=%d"),
+         instance, skl, targetID, bypass ? 1 : 0);
+
+    if (bypass) {
+        return; // Skip animation when toggle is ON (mode hold untuk tes)
     }
     if (orig_SkillCastAnimation != nullptr) {
         orig_SkillCastAnimation(instance, skl, targetID);
     }
 }
 
-void trigger_skill_cast_anim_pulse(int holdMs = 150) {
-    g_skillCastAnimBypass.store(true, std::memory_order_release);
-    if (g_skillCastAnimPulsing.exchange(true, std::memory_order_acq_rel)) {
-        return; // Sudah ada thread pulse yang berjalan; perpanjang saja durasinya
-    }
-
-    std::thread([holdMs]() {
-        std::this_thread::sleep_for(std::chrono::milliseconds(holdMs));
-        g_skillCastAnimBypass.store(false, std::memory_order_release);
-        g_skillCastAnimPulsing.store(false, std::memory_order_release);
-    }).detach();
-}
 
 bool isNoCastTimeEnabled = false;
 // RVA: 0x249394C Offset: 0x248F94C VA: 0x249394C
@@ -125,13 +116,10 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             PATCH_SWITCH(targetLibName, "0x24950F4", "00 00 80 52 C0 03 5F D6", boolean);
             break;
         case 3:
-            if (boolean != 0) {
-                // Freeze pulse sebentar (150 ms) lalu otomatis balik ke 0 (false)
-                trigger_skill_cast_anim_pulse(150);
-            } else {
-                g_skillCastAnimBypass.store(false, std::memory_order_release);
-            }
+            g_skillCastAnimBypass.store(boolean != 0, std::memory_order_release);
+            LOGI(OBFUSCATE("Changes feat 3 (SkillCastAnimation) = %d"), boolean != 0 ? 1 : 0);
             break;
+
         
         default:
             break;
@@ -154,11 +142,13 @@ void hack_thread() {
     // agar tidak double-hook pada alamat yang sama
 
     //Il2Cpp: Use RVA offset
-            void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
+                void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
     LOGI(OBFUSCATE("skillCastAnimAddr: %p"), skillCastAnimAddr);
     if (skillCastAnimAddr != nullptr) {
-        DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
+        int hookRet = DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
+        LOGI(OBFUSCATE("DobbyHook skillCastAnim ret=%d orig=%p"), hookRet, orig_SkillCastAnimation);
     }
+
 
 #elif defined(__arm__)
     //Put your code here if you want the code to be compiled for armv7 only
