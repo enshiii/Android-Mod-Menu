@@ -160,14 +160,14 @@ void hack_thread() {
     // agar tidak double-hook pada alamat yang sama
 
     //Il2Cpp: Use RVA offset
-                    void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A4628"));
+                    void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
     LOGI(OBFUSCATE("skillCastAnimAddr: %p"), skillCastAnimAddr);
     if (skillCastAnimAddr != nullptr) {
         int hookRet = DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
         LOGI(OBFUSCATE("DobbyHook skillCastAnim ret=%d orig=%p"), hookRet, orig_SkillCastAnimation);
     }
 
-    void *setUsingSkillAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AB974"));
+    void *setUsingSkillAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AF974"));
     LOGI(OBFUSCATE("setUsingSkillAddr: %p"), setUsingSkillAddr);
     if (setUsingSkillAddr != nullptr) {
         int hookRet = DobbyHook(setUsingSkillAddr, (void *)hook_setUsingSkill, (void **)&orig_setUsingSkill);
