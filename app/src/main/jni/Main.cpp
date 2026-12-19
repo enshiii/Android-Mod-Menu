@@ -36,7 +36,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("7_SeekBar_GM Speed_1_10"),
             OBFUSCATE("8_Button_Warp (8000, 12800, 3840)"),
             OBFUSCATE("9_Button_Warp (80000, 5000, 5000)"),
-            OBFUSCATE("10_Toggle_Log Skip Boss"),
+            OBFUSCATE("10_Toggle_Skip Event Boss"),
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -76,8 +76,7 @@ std::atomic<bool> g_gmSpeedOverrideEnabled{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
 std::atomic<uintptr_t> g_lastWarpInstance{0};
 
-// Mode pantau saja (tidak memaksa skip)
-std::atomic<bool> g_logSkipBoss{false};
+std::atomic<bool> g_skipEventBoss{false};
 std::atomic<uintptr_t> g_lastScriptMenuInstance{0};
 
 // RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
@@ -239,13 +238,9 @@ void hook_setScriptSkip(void *instance, bool skip) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    if (g_logSkipBoss.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkipLog setScriptSkip inst=0x%llx skip=%d"),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
-             skip ? 1 : 0);
-    }
+    bool forceSkip = g_skipEventBoss.load(std::memory_order_acquire);
     if (orig_setScriptSkip != nullptr) {
-        orig_setScriptSkip(instance, skip);
+        orig_setScriptSkip(instance, forceSkip ? true : skip);
     }
 }
 
@@ -253,10 +248,6 @@ void hook_TestSkip(void *instance) {
     uintptr_t addr = 0;
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
-    }
-    if (g_logSkipBoss.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkipLog TestSkip inst=0x%llx"),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)));
     }
     if (orig_TestSkip != nullptr) {
         orig_TestSkip(instance);
@@ -268,13 +259,10 @@ bool hook_checkScriptSkip(void *instance) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    bool ret = orig_checkScriptSkip ? orig_checkScriptSkip(instance) : false;
-    if (g_logSkipBoss.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkipLog checkScriptSkip inst=0x%llx ret=%d"),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
-             ret ? 1 : 0);
+    if (g_skipEventBoss.load(std::memory_order_acquire)) {
+        return true;
     }
-    return ret;
+    return orig_checkScriptSkip ? orig_checkScriptSkip(instance) : false;
 }
 
 bool hook_GetSkipFlg(void *instance) {
@@ -282,13 +270,10 @@ bool hook_GetSkipFlg(void *instance) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    bool ret = orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
-    if (g_logSkipBoss.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkipLog GetSkipFlg inst=0x%llx ret=%d"),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
-             ret ? 1 : 0);
+    if (g_skipEventBoss.load(std::memory_order_acquire)) {
+        return true;
     }
-    return ret;
+    return orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
 }
 
 // RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
@@ -451,10 +436,14 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             break;
         }
         case 10: {
-            g_logSkipBoss.store(boolean, std::memory_order_release);
-            LOGI(OBFUSCATE("SkipLog enabled=%d lastMenuInst=0x%llx"),
+            g_skipEventBoss.store(boolean, std::memory_order_release);
+            uintptr_t menuInst = g_lastScriptMenuInstance.load(std::memory_order_acquire);
+            if (menuInst >= 0x10000 && orig_setScriptSkip != nullptr) {
+                orig_setScriptSkip(reinterpret_cast<void *>(menuInst), boolean ? true : false);
+            }
+            LOGI(OBFUSCATE("Skip Event Boss en=%d menuInst=0x%llx"),
                  boolean ? 1 : 0,
-                 static_cast<unsigned long long>(g_lastScriptMenuInstance.load(std::memory_order_acquire)));
+                 static_cast<unsigned long long>(menuInst));
             break;
         }
         default:
