@@ -58,10 +58,10 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 // com.asobimo.iruna.Model.Player -> public float m_gmSpeed; // 0x258
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
-// Placeholder offset — GANTI dengan hasil dump.cs bila memakai baca langsung int32_t
-constexpr uintptr_t MAP_AREA_ID_OFFSET = 0x0;
-constexpr uintptr_t MAP_WARP_X_OFFSET  = 0x0;
-constexpr uintptr_t MAP_WARP_Z_OFFSET  = 0x0;
+// Field map / warp info (int32)
+constexpr uintptr_t MAP_AREA_ID_OFFSET = 0x334; // scWarpID
+constexpr uintptr_t MAP_WARP_X_OFFSET  = 0x338; // scWarpX
+constexpr uintptr_t MAP_WARP_Z_OFFSET  = 0x33C; // scWarp
 
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
