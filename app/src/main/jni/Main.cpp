@@ -33,9 +33,9 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("4_Toggle_Walkthrough Wall"),
             OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
             OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
-            OBFUSCATE("7_SeekBar_GM Speed_1_10"),
-            OBFUSCATE("8_Button_Warp (8000, 12800, 3840)"),
-            OBFUSCATE("9_Button_Warp (80000, 5000, 5000)"),
+            OBFUSCATE("7_SeekBar_Move speed_1_10"),
+            OBFUSCATE("8_Button_Wind Ark(use tp town first)"),
+            OBFUSCATE("9_Button_Wind Ark Boss"),
             OBFUSCATE("10_Toggle_Skip Event Boss"),
     };
 
@@ -61,12 +61,12 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
 // Target setWarp parameters (Button 8)
-constexpr int32_t TARGET_WARP8_AREA_ID = 8000;
-constexpr int32_t TARGET_WARP8_X       = 12800;
-constexpr int32_t TARGET_WARP8_Z       = 3840;
+constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
+constexpr int32_t TARGET_WARP8_X       = 5000;
+constexpr int32_t TARGET_WARP8_Z       = 5000;
 
 // Target setWarp parameters (Button 9)
-constexpr int32_t TARGET_WARP9_AREA_ID = 80000;
+constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
@@ -238,11 +238,11 @@ void hook_setScriptSkip(void *instance, bool skip) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    bool forceSkip = g_skipEventBoss.load(std::memory_order_acquire);
     if (orig_setScriptSkip != nullptr) {
-        orig_setScriptSkip(instance, forceSkip ? true : skip);
+        orig_setScriptSkip(instance, skip);
     }
 }
+
 
 void hook_TestSkip(void *instance) {
     uintptr_t addr = 0;
@@ -438,14 +438,12 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case 10: {
             g_skipEventBoss.store(boolean, std::memory_order_release);
             uintptr_t menuInst = g_lastScriptMenuInstance.load(std::memory_order_acquire);
-            if (menuInst >= 0x10000 && orig_setScriptSkip != nullptr) {
-                orig_setScriptSkip(reinterpret_cast<void *>(menuInst), boolean ? true : false);
-            }
             LOGI(OBFUSCATE("Skip Event Boss en=%d menuInst=0x%llx"),
                  boolean ? 1 : 0,
                  static_cast<unsigned long long>(menuInst));
             break;
         }
+
         default:
             break;
     }
