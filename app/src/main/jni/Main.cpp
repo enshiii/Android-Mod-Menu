@@ -30,8 +30,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("2_Toggle_No Skill Delay"),
             OBFUSCATE("3_Toggle_No Skill Motion"),
             OBFUSCATE("4_SeekBar_MonsterToAttack Repeat_1_100"),
-            OBFUSCATE("5_SeekBar_SkillUse Repeat_1_100"),
-            OBFUSCATE("6_Toggle_Log SkillUse")
+            OBFUSCATE("5_SeekBar_SkillUse Repeat_1_5")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -84,7 +83,6 @@ void hook_MonsterToAttack(void *instance, int monsterID, int skillID) {
 // RVA: 0x208CBFC Offset: 0x2088BFC VA: 0x208CBFC
 // public void SkillUse(short skillID, sbyte skillLv, int targetUUID, sbyte targetKind) { }
 std::atomic<int> g_skillUseRepeat{1};
-std::atomic<bool> g_logSkillUse{false};
 void (*orig_SkillUse)(void *instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) = nullptr;
 
 void hook_SkillUse(void *instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) {
@@ -99,15 +97,11 @@ void hook_SkillUse(void *instance, int16_t skillID, int8_t skillLv, int32_t targ
         return;
     }
 
-    if (g_logSkillUse.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkillUse id=%d lv=%d target=%d kind=%d"), skillID, skillLv, targetUUID, targetKind);
-    }
-
     int repeatCount = g_skillUseRepeat.load(std::memory_order_acquire);
     if (repeatCount < 1) {
         repeatCount = 1;
-    } else if (repeatCount > 100) {
-        repeatCount = 100;
+    } else if (repeatCount > 5) {
+        repeatCount = 5;
     }
 
     inCall = true;
@@ -175,13 +169,10 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case 5: {
             int v = value;
             if (v < 1) v = 1;
-            if (v > 100) v = 100;
+            if (v > 5) v = 5;
             g_skillUseRepeat.store(v, std::memory_order_release);
             break;
         }
-        case 6:
-            g_logSkillUse.store(boolean, std::memory_order_release);
-            break;
         default:
             break;
     }
