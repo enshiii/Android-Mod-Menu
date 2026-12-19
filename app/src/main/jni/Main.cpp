@@ -32,7 +32,6 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("4_Toggle_Walkthrough Wall"),
             OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
             OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
-            
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -56,6 +55,14 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
 
+// RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
+// public static Player get_Instance() { }
+void *(*orig_Player_get_Instance)() = nullptr;
+
+// RVA: 0x21CD930 Offset: 0x21C9930 VA: 0x21CD930
+// public void Move() { }
+void (*orig_Player_Move)(void *instance) = nullptr;
+
 static bool apply_player_is_fly(void *instance, bool enable) {
 #if defined(__aarch64__)
     if (instance == nullptr) {
@@ -75,6 +82,39 @@ static bool apply_player_is_fly(void *instance, bool enable) {
 #endif
 }
 
+static void *resolve_player_instance() {
+#if defined(__aarch64__)
+    if (orig_Player_get_Instance != nullptr) {
+        void *player = orig_Player_get_Instance();
+        uintptr_t addr = reinterpret_cast<uintptr_t>(player);
+        if (player != nullptr && addr >= 0x10000) {
+            g_lastPlayerInstance.store(addr, std::memory_order_release);
+            return player;
+        }
+    }
+    uintptr_t lastInst = g_lastPlayerInstance.load(std::memory_order_acquire);
+    if (lastInst >= 0x10000) {
+        return reinterpret_cast<void *>(lastInst);
+    }
+    return nullptr;
+#else
+    return nullptr;
+#endif
+}
+
+void hook_Player_Move(void *instance) {
+    if (instance != nullptr) {
+        uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
+        if (addr >= 0x10000) {
+            g_lastPlayerInstance.store(addr, std::memory_order_release);
+            apply_player_is_fly(instance, g_playerIsFly.load(std::memory_order_acquire));
+        }
+    }
+    if (orig_Player_Move != nullptr) {
+        orig_Player_Move(instance);
+    }
+}
+
 // RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
 // public void MonsterToAttack(int monsterID, int skillID) { }
 std::atomic<int> g_monsterAttackRepeat{1};
@@ -85,13 +125,6 @@ void hook_MonsterToAttack(void *instance, int monsterID, int skillID) {
 
     if (orig_MonsterToAttack == nullptr) {
         return;
-    }
-
-    if (instance != nullptr) {
-        g_lastPlayerInstance.store(reinterpret_cast<uintptr_t>(instance), std::memory_order_release);
-        if (g_playerIsFly.load(std::memory_order_acquire)) {
-            apply_player_is_fly(instance, true);
-        }
     }
 
     if (inCall) {
@@ -123,13 +156,6 @@ void hook_SkillUse(void *instance, int16_t skillID, int8_t skillLv, int32_t targ
 
     if (orig_SkillUse == nullptr) {
         return;
-    }
-
-    if (instance != nullptr) {
-        g_lastPlayerInstance.store(reinterpret_cast<uintptr_t>(instance), std::memory_order_release);
-        if (g_playerIsFly.load(std::memory_order_acquire)) {
-            apply_player_is_fly(instance, true);
-        }
     }
 
     if (inCall) {
@@ -199,6 +225,15 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             // public int getSkillMotion(int skillID) -> mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24B5150", "00 00 80 52 C0 03 5F D6", boolean);
             break;
+        case 4: {
+            g_playerIsFly.store(boolean, std::memory_order_release);
+            void *player = resolve_player_instance();
+            if (player != nullptr) {
+                apply_player_is_fly(player, boolean);
+            }
+            LOGI(OBFUSCATE("Walkthrough Wall (isFly) en=%d player=%p"), boolean ? 1 : 0, player);
+            break;
+        }
         case 5: {
             int v = value;
             if (v < 1) v = 1;
@@ -213,14 +248,6 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             g_skillUseRepeat.store(v, std::memory_order_release);
             break;
         }
-        case 4: {
-            g_playerIsFly.store(boolean, std::memory_order_release);
-            uintptr_t lastInst = g_lastPlayerInstance.load(std::memory_order_acquire);
-            if (lastInst != 0) {
-                apply_player_is_fly(reinterpret_cast<void *>(lastInst), boolean);
-            }
-            break;
-        }
         default:
             break;
     }
@@ -232,6 +259,18 @@ void hack_thread() {
     }
 
 #if defined(__aarch64__)
+    void *playerGetInstanceAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21B6B58"));
+    if (playerGetInstanceAddr != nullptr) {
+        int retGetInst = DobbyHook(playerGetInstanceAddr, nullptr, (void **)&orig_Player_get_Instance);
+        LOGI(OBFUSCATE("DobbyHook Player_get_Instance ret=%d orig=%p"), retGetInst, orig_Player_get_Instance);
+    }
+
+    void *playerMoveAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21CD930"));
+    if (playerMoveAddr != nullptr) {
+        int retMove = DobbyHook(playerMoveAddr, (void *)hook_Player_Move, (void **)&orig_Player_Move);
+        LOGI(OBFUSCATE("DobbyHook Player_Move ret=%d orig=%p"), retMove, orig_Player_Move);
+    }
+
     void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
     if (monsterAttackAddr != nullptr) {
         int ret = DobbyHook(monsterAttackAddr, (void *)hook_MonsterToAttack, (void **)&orig_MonsterToAttack);
