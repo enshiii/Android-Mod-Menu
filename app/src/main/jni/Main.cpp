@@ -58,11 +58,6 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 // com.asobimo.iruna.Model.Player -> public float m_gmSpeed; // 0x258
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
-// Placeholder offset — GANTI dengan hasil dump.cs (MapManager / FieldManager / Player)
-constexpr uintptr_t MAP_AREA_ID_OFFSET = 0x0;
-constexpr uintptr_t MAP_WARP_X_OFFSET  = 0x0;
-constexpr uintptr_t MAP_WARP_Z_OFFSET  = 0x0;
-
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
 std::atomic<bool> g_gmSpeedOverrideEnabled{false};
@@ -70,7 +65,8 @@ std::atomic<uintptr_t> g_lastPlayerInstance{0};
 std::atomic<uintptr_t> g_lastMapInstance{0};
 
 std::atomic<bool> g_logMapChanges{false};
-std::atomic<int32_t> g_lastLoggedAreaId{INT32_MIN};
+std::atomic<int32_t> g_lastWarpX{INT32_MIN};
+std::atomic<int32_t> g_lastWarpZ{INT32_MIN};
 
 // RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
 // public static Player get_Instance() { }
@@ -79,6 +75,14 @@ void *(*orig_Player_get_Instance)() = nullptr;
 // RVA: 0x21CD930 Offset: 0x21C9930 VA: 0x21CD930
 // public void Move() { }
 void (*orig_Player_Move)(void *instance) = nullptr;
+
+// RVA: 0x2814BC8 Offset: 0x2810BC8 VA: 0x2814BC8
+// public int CheckWarp(int x, int y) { }
+int (*orig_CheckWarp)(void *instance, int x, int y) = nullptr;
+
+// RVA: 0x28152E4 Offset: 0x28112E4 VA: 0x28152E4
+// private void mapInfoLoad(string zipFolderPath, string filePath) { }
+void (*orig_mapInfoLoad)(void *instance, void *zipFolderPath, void *filePath) = nullptr;
 
 static bool is_valid_player_ptr(void *instance, uintptr_t &outAddr) {
 #if defined(__aarch64__)
@@ -96,44 +100,6 @@ static bool is_valid_player_ptr(void *instance, uintptr_t &outAddr) {
     (void)outAddr;
     return false;
 #endif
-}
-
-static bool read_i32_safe(uintptr_t base, uintptr_t offset, int32_t &out) {
-#if defined(__aarch64__)
-    if (base < 0x10000) {
-        return false;
-    }
-    uintptr_t ptr = base + offset;
-    if (ptr < base) {
-        return false;
-    }
-    std::memcpy(&out, reinterpret_cast<const void *>(ptr), sizeof(int32_t));
-    return true;
-#else
-    (void)base;
-    (void)offset;
-    (void)out;
-    return false;
-#endif
-}
-
-static void log_map_info(uintptr_t mapBase, bool forcePrint) {
-    if (MAP_AREA_ID_OFFSET == 0 && MAP_WARP_X_OFFSET == 0 && MAP_WARP_Z_OFFSET == 0) {
-        return;
-    }
-    int32_t areaId = 0, warpX = 0, warpZ = 0;
-    if (!read_i32_safe(mapBase, MAP_AREA_ID_OFFSET, areaId) ||
-        !read_i32_safe(mapBase, MAP_WARP_X_OFFSET, warpX) ||
-        !read_i32_safe(mapBase, MAP_WARP_Z_OFFSET, warpZ)) {
-        return;
-    }
-
-    int32_t prevArea = g_lastLoggedAreaId.load(std::memory_order_acquire);
-    if (forcePrint || areaId != prevArea) {
-        g_lastLoggedAreaId.store(areaId, std::memory_order_release);
-        LOGI(OBFUSCATE("MapInfo base=%p areaID=%d warpX=%d warpZ=%d"),
-             reinterpret_cast<void *>(mapBase), areaId, warpX, warpZ);
-    }
 }
 
 static bool apply_player_is_fly(void *instance, bool enable) {
@@ -190,15 +156,41 @@ static void sync_player_fields(void *instance) {
 
 void hook_Player_Move(void *instance) {
     sync_player_fields(instance);
-    if (g_logMapChanges.load(std::memory_order_acquire)) {
-        uintptr_t mapBase = g_lastMapInstance.load(std::memory_order_acquire);
-        if (mapBase < 0x10000) {
-            mapBase = reinterpret_cast<uintptr_t>(instance);
-        }
-        log_map_info(mapBase, false);
-    }
     if (orig_Player_Move != nullptr) {
         orig_Player_Move(instance);
+    }
+}
+
+int hook_CheckWarp(void *instance, int x, int y) {
+    uintptr_t addr = 0;
+    if (is_valid_player_ptr(instance, addr)) {
+        g_lastMapInstance.store(addr, std::memory_order_release);
+    }
+    int ret = orig_CheckWarp ? orig_CheckWarp(instance, x, y) : 0;
+    if (g_logMapChanges.load(std::memory_order_acquire)) {
+        int prevX = g_lastWarpX.load(std::memory_order_acquire);
+        int prevZ = g_lastWarpZ.load(std::memory_order_acquire);
+        if (x != prevX || y != prevZ) {
+            g_lastWarpX.store(x, std::memory_order_release);
+            g_lastWarpZ.store(y, std::memory_order_release);
+            LOGI(OBFUSCATE("MapInfo CheckWarp inst=%p warpX=%d warpZ=%d ret=%d"),
+                 instance, x, y, ret);
+        }
+    }
+    return ret;
+}
+
+void hook_mapInfoLoad(void *instance, void *zipFolderPath, void *filePath) {
+    uintptr_t addr = 0;
+    if (is_valid_player_ptr(instance, addr)) {
+        g_lastMapInstance.store(addr, std::memory_order_release);
+    }
+    if (g_logMapChanges.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("MapInfo mapInfoLoad inst=%p zip=%p file=%p"),
+             instance, zipFolderPath, filePath);
+    }
+    if (orig_mapInfoLoad != nullptr) {
+        orig_mapInfoLoad(instance, zipFolderPath, filePath);
     }
 }
 
@@ -311,6 +303,113 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             // RVA: 0x24B5150 Offset: 0x24B1150 VA: 0x24B5150
             // public int getSkillMotion(int skillID) -> mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24B5150", "00 00 80 52 C0 03 5F D6", boolean);
+            break;
+        case 4: {
+            g_playerIsFly.store(boolean, std::memory_order_release);
+            void *player = resolve_player_instance();
+            if (player != nullptr) {
+                apply_player_is_fly(player, boolean);
+            }
+            LOGI(OBFUSCATE("Walkthrough Wall (isFly) en=%d player=%p"), boolean ? 1 : 0, player);
+            break;
+        }
+        case 5: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 100) v = 100;
+            g_monsterAttackRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 6: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 5) v = 5;
+            g_skillUseRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 7: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 10) v = 10;
+            float speed = static_cast<float>(v);
+            g_playerGmSpeed.store(speed, std::memory_order_release);
+            g_gmSpeedOverrideEnabled.store(v > 1, std::memory_order_release);
+            void *player = resolve_player_instance();
+            if (player != nullptr) {
+                apply_player_gm_speed(player, speed);
+            }
+            LOGI(OBFUSCATE("GM Speed (m_gmSpeed) val=%d player=%p"), v, player);
+            break;
+        }
+        case 8: {
+            g_logMapChanges.store(boolean, std::memory_order_release);
+            if (boolean) {
+                uintptr_t mapInst = g_lastMapInstance.load(std::memory_order_acquire);
+                LOGI(OBFUSCATE("MapInfo enabled lastMapInst=%p lastWarp=(%d,%d)"),
+                     reinterpret_cast<void *>(mapInst),
+                     g_lastWarpX.load(std::memory_order_acquire),
+                     g_lastWarpZ.load(std::memory_order_acquire));
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void hack_thread() {
+    while (!isLibraryLoaded(targetLibName)) {
+        sleep(1);
+    }
+
+#if defined(__aarch64__)
+    void *playerGetInstanceAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21B6B58"));
+    if (playerGetInstanceAddr != nullptr) {
+        int retGetInst = DobbyHook(playerGetInstanceAddr, nullptr, (void **)&orig_Player_get_Instance);
+        LOGI(OBFUSCATE("DobbyHook Player_get_Instance ret=%d orig=%p"), retGetInst, orig_Player_get_Instance);
+    }
+
+    void *playerMoveAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21CD930"));
+    if (playerMoveAddr != nullptr) {
+        int retMove = DobbyHook(playerMoveAddr, (void *)hook_Player_Move, (void **)&orig_Player_Move);
+        LOGI(OBFUSCATE("DobbyHook Player_Move ret=%d orig=%p"), retMove, orig_Player_Move);
+    }
+
+    void *checkWarpAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x2814BC8"));
+    if (checkWarpAddr != nullptr) {
+        int retWarp = DobbyHook(checkWarpAddr, (void *)hook_CheckWarp, (void **)&orig_CheckWarp);
+        LOGI(OBFUSCATE("DobbyHook CheckWarp ret=%d orig=%p"), retWarp, orig_CheckWarp);
+    }
+
+    void *mapInfoLoadAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28152E4"));
+    if (mapInfoLoadAddr != nullptr) {
+        int retMapLoad = DobbyHook(mapInfoLoadAddr, (void *)hook_mapInfoLoad, (void **)&orig_mapInfoLoad);
+        LOGI(OBFUSCATE("DobbyHook mapInfoLoad ret=%d orig=%p"), retMapLoad, orig_mapInfoLoad);
+    }
+
+    void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
+    if (monsterAttackAddr != nullptr) {
+        int ret = DobbyHook(monsterAttackAddr, (void *)hook_MonsterToAttack, (void **)&orig_MonsterToAttack);
+        LOGI(OBFUSCATE("DobbyHook MonsterToAttack ret=%d orig=%p"), ret, orig_MonsterToAttack);
+    }
+
+    void *skillUseAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CBFC"));
+    if (skillUseAddr != nullptr) {
+        int ret = DobbyHook(skillUseAddr, (void *)hook_SkillUse, (void **)&orig_SkillUse);
+        LOGI(OBFUSCATE("DobbyHook SkillUse ret=%d orig=%p"), ret, orig_SkillUse);
+    }
+#elif defined(__arm__)
+    // Put your code here if you want the code to be compiled for armv7 only
+#endif
+
+    LOGI(OBFUSCATE("Done"));
+}
+
+__attribute__((constructor))
+void lib_main() {
+    std::thread(hack_thread).detach();
+}
+80 52 C0 03 5F D6", boolean);
             break;
         case 4: {
             g_playerIsFly.store(boolean, std::memory_order_release);
