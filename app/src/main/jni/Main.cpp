@@ -34,8 +34,9 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
             OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
             OBFUSCATE("7_SeekBar_GM Speed_1_10"),
-            OBFUSCATE("8_Button_Wind Ark(use tp town first)"),
-            OBFUSCATE("9_Button_Wind Ark Boss"),
+            OBFUSCATE("8_Button_Warp (8000, 12800, 3840)"),
+            OBFUSCATE("9_Button_Warp (80000, 5000, 5000)"),
+            OBFUSCATE("10_Toggle_Log Skip Boss"),
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -60,12 +61,12 @@ constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
 // Target setWarp parameters (Button 8)
-constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
-constexpr int32_t TARGET_WARP8_X       = 5000;
-constexpr int32_t TARGET_WARP8_Z       = 5000;
+constexpr int32_t TARGET_WARP8_AREA_ID = 8000;
+constexpr int32_t TARGET_WARP8_X       = 12800;
+constexpr int32_t TARGET_WARP8_Z       = 3840;
 
 // Target setWarp parameters (Button 9)
-constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
+constexpr int32_t TARGET_WARP9_AREA_ID = 80000;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
@@ -74,6 +75,10 @@ std::atomic<float> g_playerGmSpeed{1.0f};
 std::atomic<bool> g_gmSpeedOverrideEnabled{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
 std::atomic<uintptr_t> g_lastWarpInstance{0};
+
+// Mode pantau saja (tidak memaksa skip)
+std::atomic<bool> g_logSkipBoss{false};
+std::atomic<uintptr_t> g_lastScriptMenuInstance{0};
 
 // RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
 // public static Player get_Instance() { }
@@ -86,6 +91,22 @@ void (*orig_Player_Move)(void *instance) = nullptr;
 // RVA: 0x28D42C4 Offset: 0x28D02C4 VA: 0x28D42C4
 // public void setWarp(int areaID, int warpX, int warpZ) { }
 void (*orig_setWarp)(void *instance, int areaID, int warpX, int warpZ) = nullptr;
+
+// RVA: 0x28D4108 Offset: 0x28D0108 VA: 0x28D4108
+// public void setScriptSkip(bool skip) { }
+void (*orig_setScriptSkip)(void *instance, bool skip) = nullptr;
+
+// RVA: 0x28D421C Offset: 0x28D021C VA: 0x28D421C
+// public void TestSkip() { }
+void (*orig_TestSkip)(void *instance) = nullptr;
+
+// RVA: 0x28D59D4 Offset: 0x28D19D4 VA: 0x28D59D4
+// public bool checkScriptSkip() { }
+bool (*orig_checkScriptSkip)(void *instance) = nullptr;
+
+// RVA: 0x28D6400 Offset: 0x28D2400 VA: 0x28D6400
+// public bool GetSkipFlg() { }
+bool (*orig_GetSkipFlg)(void *instance) = nullptr;
 
 static bool is_valid_ptr(void *instance, uintptr_t &outAddr) {
 #if defined(__aarch64__)
@@ -211,6 +232,63 @@ static bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
     (void)warpZ;
     return false;
 #endif
+}
+
+void hook_setScriptSkip(void *instance, bool skip) {
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) {
+        g_lastScriptMenuInstance.store(addr, std::memory_order_release);
+    }
+    if (g_logSkipBoss.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkipLog setScriptSkip inst=0x%llx skip=%d"),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
+             skip ? 1 : 0);
+    }
+    if (orig_setScriptSkip != nullptr) {
+        orig_setScriptSkip(instance, skip);
+    }
+}
+
+void hook_TestSkip(void *instance) {
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) {
+        g_lastScriptMenuInstance.store(addr, std::memory_order_release);
+    }
+    if (g_logSkipBoss.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkipLog TestSkip inst=0x%llx"),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)));
+    }
+    if (orig_TestSkip != nullptr) {
+        orig_TestSkip(instance);
+    }
+}
+
+bool hook_checkScriptSkip(void *instance) {
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) {
+        g_lastScriptMenuInstance.store(addr, std::memory_order_release);
+    }
+    bool ret = orig_checkScriptSkip ? orig_checkScriptSkip(instance) : false;
+    if (g_logSkipBoss.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkipLog checkScriptSkip inst=0x%llx ret=%d"),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
+             ret ? 1 : 0);
+    }
+    return ret;
+}
+
+bool hook_GetSkipFlg(void *instance) {
+    uintptr_t addr = 0;
+    if (is_valid_ptr(instance, addr)) {
+        g_lastScriptMenuInstance.store(addr, std::memory_order_release);
+    }
+    bool ret = orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
+    if (g_logSkipBoss.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkipLog GetSkipFlg inst=0x%llx ret=%d"),
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
+             ret ? 1 : 0);
+    }
+    return ret;
 }
 
 // RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
@@ -372,6 +450,13 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             call_set_warp(TARGET_WARP9_AREA_ID, TARGET_WARP9_X, TARGET_WARP9_Z);
             break;
         }
+        case 10: {
+            g_logSkipBoss.store(boolean, std::memory_order_release);
+            LOGI(OBFUSCATE("SkipLog enabled=%d lastMenuInst=0x%llx"),
+                 boolean ? 1 : 0,
+                 static_cast<unsigned long long>(g_lastScriptMenuInstance.load(std::memory_order_acquire)));
+            break;
+        }
         default:
             break;
     }
@@ -405,6 +490,38 @@ void hack_thread() {
         LOGI(OBFUSCATE("DobbyHook setWarp ret=%d orig=0x%llx"),
              retWarp,
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_setWarp)));
+    }
+
+    void *setScriptSkipAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28D4108"));
+    if (setScriptSkipAddr != nullptr) {
+        int ret = DobbyHook(setScriptSkipAddr, (void *)hook_setScriptSkip, (void **)&orig_setScriptSkip);
+        LOGI(OBFUSCATE("DobbyHook setScriptSkip ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_setScriptSkip)));
+    }
+
+    void *testSkipAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28D421C"));
+    if (testSkipAddr != nullptr) {
+        int ret = DobbyHook(testSkipAddr, (void *)hook_TestSkip, (void **)&orig_TestSkip);
+        LOGI(OBFUSCATE("DobbyHook TestSkip ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_TestSkip)));
+    }
+
+    void *checkScriptSkipAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28D59D4"));
+    if (checkScriptSkipAddr != nullptr) {
+        int ret = DobbyHook(checkScriptSkipAddr, (void *)hook_checkScriptSkip, (void **)&orig_checkScriptSkip);
+        LOGI(OBFUSCATE("DobbyHook checkScriptSkip ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_checkScriptSkip)));
+    }
+
+    void *getSkipFlgAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28D6400"));
+    if (getSkipFlgAddr != nullptr) {
+        int ret = DobbyHook(getSkipFlgAddr, (void *)hook_GetSkipFlg, (void **)&orig_GetSkipFlg);
+        LOGI(OBFUSCATE("DobbyHook GetSkipFlg ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_GetSkipFlg)));
     }
 
     void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
