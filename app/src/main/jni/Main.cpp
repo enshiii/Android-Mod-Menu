@@ -407,6 +407,109 @@ __attribute__((constructor))
 void lib_main() {
     std::thread(hack_thread).detach();
 }
+
+        }
+        case 5: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 100) v = 100;
+            g_monsterAttackRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 6: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 5) v = 5;
+            g_skillUseRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 7: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 10) v = 10;
+            float speed = static_cast<float>(v);
+            g_playerGmSpeed.store(speed, std::memory_order_release);
+            g_gmSpeedOverrideEnabled.store(v > 1, std::memory_order_release);
+            void *player = resolve_player_instance();
+            if (player != nullptr) {
+                apply_player_gm_speed(player, speed);
+            }
+            LOGI(OBFUSCATE("GM Speed (m_gmSpeed) val=%d player=0x%llx"),
+                 v,
+                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(player)));
+            break;
+        }
+        case 8: {
+            g_logMapWarp.store(boolean, std::memory_order_release);
+            if (boolean) {
+                LOGI(OBFUSCATE("setWarp log enabled (last areaID=%d warpX=%d warpZ=%d)"),
+                     g_lastWarpAreaId.load(std::memory_order_acquire),
+                     g_lastWarpX.load(std::memory_order_acquire),
+                     g_lastWarpZ.load(std::memory_order_acquire));
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+void hack_thread() {
+    while (!isLibraryLoaded(targetLibName)) {
+        sleep(1);
+    }
+
+#if defined(__aarch64__)
+    void *playerGetInstanceAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21B6B58"));
+    if (playerGetInstanceAddr != nullptr) {
+        int retGetInst = DobbyHook(playerGetInstanceAddr, (void *)hook_Player_get_Instance, (void **)&orig_Player_get_Instance);
+        LOGI(OBFUSCATE("DobbyHook Player_get_Instance ret=%d orig=0x%llx"),
+             retGetInst,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_Player_get_Instance)));
+    }
+
+    void *playerMoveAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21CD930"));
+    if (playerMoveAddr != nullptr) {
+        int retMove = DobbyHook(playerMoveAddr, (void *)hook_Player_Move, (void **)&orig_Player_Move);
+        LOGI(OBFUSCATE("DobbyHook Player_Move ret=%d orig=0x%llx"),
+             retMove,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_Player_Move)));
+    }
+
+    void *setWarpAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x28D42C4"));
+    if (setWarpAddr != nullptr) {
+        int retWarp = DobbyHook(setWarpAddr, (void *)hook_setWarp, (void **)&orig_setWarp);
+        LOGI(OBFUSCATE("DobbyHook setWarp ret=%d orig=0x%llx"),
+             retWarp,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_setWarp)));
+    }
+
+    void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
+    if (monsterAttackAddr != nullptr) {
+        int ret = DobbyHook(monsterAttackAddr, (void *)hook_MonsterToAttack, (void **)&orig_MonsterToAttack);
+        LOGI(OBFUSCATE("DobbyHook MonsterToAttack ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_MonsterToAttack)));
+    }
+
+    void *skillUseAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CBFC"));
+    if (skillUseAddr != nullptr) {
+        int ret = DobbyHook(skillUseAddr, (void *)hook_SkillUse, (void **)&orig_SkillUse);
+        LOGI(OBFUSCATE("DobbyHook SkillUse ret=%d orig=0x%llx"),
+             ret,
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_SkillUse)));
+    }
+#elif defined(__arm__)
+    // Put your code here if you want the code to be compiled for armv7 only
+#endif
+
+    LOGI(OBFUSCATE("Done"));
+}
+
+__attribute__((constructor))
+void lib_main() {
+    std::thread(hack_thread).detach();
+}
  }
 
     if (inCall) {
