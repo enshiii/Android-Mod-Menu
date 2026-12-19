@@ -32,6 +32,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("4_Toggle_Walkthrough Wall"),
             OBFUSCATE("5_SeekBar_Multi Atk (HIGH RISK)_1_100"),
             OBFUSCATE("6_SeekBar_Multi Skill (HIGH RISK)_1_5"),
+            OBFUSCATE("7_SeekBar_GM Speed_1_10"),
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -52,7 +53,12 @@ bool btnPressed = false;
 
 // com.asobimo.iruna.Model.Player -> public bool isFly; // 0xB4
 constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
+// com.asobimo.iruna.Model.Player -> public float m_gmSpeed; // 0x258
+constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
+
 std::atomic<bool> g_playerIsFly{false};
+std::atomic<float> g_playerGmSpeed{1.0f};
+std::atomic<bool> g_gmSpeedOverrideEnabled{false};
 std::atomic<uintptr_t> g_lastPlayerInstance{0};
 
 // RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
@@ -63,7 +69,7 @@ void *(*orig_Player_get_Instance)() = nullptr;
 // public void Move() { }
 void (*orig_Player_Move)(void *instance) = nullptr;
 
-static bool apply_player_is_fly(void *instance, bool enable) {
+static bool is_valid_player_ptr(void *instance, uintptr_t &outAddr) {
 #if defined(__aarch64__)
     if (instance == nullptr) {
         return false;
@@ -72,22 +78,41 @@ static bool apply_player_is_fly(void *instance, bool enable) {
     if (addr < 0x10000) {
         return false;
     }
-    auto *isFlyPtr = reinterpret_cast<uint8_t *>(addr + PLAYER_IS_FLY_OFFSET);
-    *isFlyPtr = enable ? 1 : 0;
+    outAddr = addr;
     return true;
 #else
     (void)instance;
-    (void)enable;
+    (void)outAddr;
     return false;
 #endif
+}
+
+static bool apply_player_is_fly(void *instance, bool enable) {
+    uintptr_t addr = 0;
+    if (!is_valid_player_ptr(instance, addr)) {
+        return false;
+    }
+    auto *isFlyPtr = reinterpret_cast<uint8_t *>(addr + PLAYER_IS_FLY_OFFSET);
+    *isFlyPtr = enable ? 1 : 0;
+    return true;
+}
+
+static bool apply_player_gm_speed(void *instance, float speed) {
+    uintptr_t addr = 0;
+    if (!is_valid_player_ptr(instance, addr)) {
+        return false;
+    }
+    auto *gmSpeedPtr = reinterpret_cast<float *>(addr + PLAYER_GM_SPEED_OFFSET);
+    *gmSpeedPtr = speed;
+    return true;
 }
 
 static void *resolve_player_instance() {
 #if defined(__aarch64__)
     if (orig_Player_get_Instance != nullptr) {
         void *player = orig_Player_get_Instance();
-        uintptr_t addr = reinterpret_cast<uintptr_t>(player);
-        if (player != nullptr && addr >= 0x10000) {
+        uintptr_t addr = 0;
+        if (is_valid_player_ptr(player, addr)) {
             g_lastPlayerInstance.store(addr, std::memory_order_release);
             return player;
         }
@@ -102,14 +127,20 @@ static void *resolve_player_instance() {
 #endif
 }
 
-void hook_Player_Move(void *instance) {
-    if (instance != nullptr) {
-        uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
-        if (addr >= 0x10000) {
-            g_lastPlayerInstance.store(addr, std::memory_order_release);
-            apply_player_is_fly(instance, g_playerIsFly.load(std::memory_order_acquire));
-        }
+static void sync_player_fields(void *instance) {
+    uintptr_t addr = 0;
+    if (!is_valid_player_ptr(instance, addr)) {
+        return;
     }
+    g_lastPlayerInstance.store(addr, std::memory_order_release);
+    apply_player_is_fly(instance, g_playerIsFly.load(std::memory_order_acquire));
+    if (g_gmSpeedOverrideEnabled.load(std::memory_order_acquire)) {
+        apply_player_gm_speed(instance, g_playerGmSpeed.load(std::memory_order_acquire));
+    }
+}
+
+void hook_Player_Move(void *instance) {
+    sync_player_fields(instance);
     if (orig_Player_Move != nullptr) {
         orig_Player_Move(instance);
     }
@@ -246,6 +277,20 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             if (v < 1) v = 1;
             if (v > 5) v = 5;
             g_skillUseRepeat.store(v, std::memory_order_release);
+            break;
+        }
+        case 7: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 10) v = 10;
+            float speed = static_cast<float>(v);
+            g_playerGmSpeed.store(speed, std::memory_order_release);
+            g_gmSpeedOverrideEnabled.store(v > 1, std::memory_order_release);
+            void *player = resolve_player_instance();
+            if (player != nullptr) {
+                apply_player_gm_speed(player, speed);
+            }
+            LOGI(OBFUSCATE("GM Speed (m_gmSpeed) val=%d player=%p"), v, player);
             break;
         }
         default:
