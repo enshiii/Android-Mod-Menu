@@ -60,8 +60,8 @@ constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
 // Target setWarp parameters
 constexpr int32_t TARGET_WARP_AREA_ID = 8000;
-constexpr int32_t TARGET_WARP_X       = 12800;
-constexpr int32_t TARGET_WARP_Z       = 3840;
+constexpr int32_t TARGET_WARP_X       = 5000;
+constexpr int32_t TARGET_WARP_Z       = 5000;
 
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
