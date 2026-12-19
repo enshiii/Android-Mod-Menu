@@ -28,7 +28,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("0_Toggle_No Item Delay"),
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
-            OBFUSCATE("3_Toggle_Motion Return Burst (2.5s)")
+            OBFUSCATE("3_Toggle_SkillUseAnim 80ms Pulse")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -47,67 +47,63 @@ bool btnPressed = false;
 // Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
-std::atomic<bool> g_returnBurstEnabled{false};
-std::atomic<bool> g_traceMotionPipeline{false};
-std::atomic<int64_t> g_isMotionBurstUntilMs{0};
-std::atomic<int64_t> g_updateMotionBurstUntilMs{0};
+std::atomic<bool> g_skillUsePulseEnabled{false};
+std::atomic<bool> g_traceSkillUseAnim{false};
 
-constexpr int64_t kBurstDurationMs = 2500; // Durasi return sebelum balik normal
+// Pola ~80ms: aktif 80ms, lalu beri jeda singkat (re-apply) agar tidak mengunci permanen
+constexpr int64_t kPulseActiveMs = 80;
+constexpr int64_t kPulseCycleMs  = 160; // 80ms skip/override + 80ms lepas ke orig
+
+std::atomic<int64_t> g_pulseAnchorMs{0};
 
 static int64_t now_steady_ms() {
     using namespace std::chrono;
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-static bool consume_burst_window(std::atomic<int64_t> &until_ms) {
-    if (!g_returnBurstEnabled.load(std::memory_order_acquire)) {
+static bool should_pulse_skip_skill_use_anim() {
+    if (!g_skillUsePulseEnabled.load(std::memory_order_acquire)) {
         return false;
     }
+
     int64_t now = now_steady_ms();
-    int64_t deadline = until_ms.load(std::memory_order_acquire);
-    if (deadline == 0) {
-        until_ms.store(now + kBurstDurationMs, std::memory_order_release);
+    int64_t anchor = g_pulseAnchorMs.load(std::memory_order_acquire);
+    if (anchor == 0) {
+        g_pulseAnchorMs.store(now, std::memory_order_release);
         return true;
     }
-    if (now <= deadline) {
+
+    int64_t elapsed = now - anchor;
+    if (elapsed < 0) {
+        g_pulseAnchorMs.store(now, std::memory_order_release);
         return true;
     }
-    until_ms.store(-1, std::memory_order_release);
-    return false;
+
+    if (elapsed >= kPulseCycleMs) {
+        int64_t next_anchor = now;
+        g_pulseAnchorMs.store(next_anchor, std::memory_order_release);
+        return true;
+    }
+
+    return elapsed < kPulseActiveMs;
 }
 
-// RVA: 0x21AA848 Offset: 0x21A6848 VA: 0x21AA848
-// public bool isAttackMotion() { }
-bool (*orig_isAttackMotion)(void *instance) = nullptr;
+// RVA: 0x21A2AB4 Offset: 0x219EAB4 VA: 0x21A2AB4
+// public void SkillUseAnimation() { }
+void (*orig_SkillUseAnimation)(void *instance) = nullptr;
 
-// RVA: 0x21A1AF4 Offset: 0x219DAF4 VA: 0x21A1AF4
-// private void UpdateAttackMotion() { }
-void (*orig_UpdateAttackMotion)(void *instance) = nullptr;
+void hook_SkillUseAnimation(void *instance) {
+    bool skip = should_pulse_skip_skill_use_anim();
+    if (g_traceSkillUseAnim.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("SkillUseAnimation inst=%p pulse_skip=%d"), instance, skip ? 1 : 0);
+    }
 
-bool hook_isAttackMotion(void *instance) {
-    bool bypass = consume_burst_window(g_isMotionBurstUntilMs);
-    if (g_traceMotionPipeline.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("isAttackMotion inst=%p bypass=%d"), instance, bypass ? 1 : 0);
-    }
-    if (bypass) {
-        return false;
-    }
-    if (orig_isAttackMotion != nullptr) {
-        return orig_isAttackMotion(instance);
-    }
-    return false;
-}
-
-void hook_UpdateAttackMotion(void *instance) {
-    bool skip = consume_burst_window(g_updateMotionBurstUntilMs);
-    if (g_traceMotionPipeline.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("UpdateAttackMotion inst=%p skip=%d"), instance, skip ? 1 : 0);
-    }
     if (skip) {
         return;
     }
-    if (orig_UpdateAttackMotion != nullptr) {
-        orig_UpdateAttackMotion(instance);
+
+    if (orig_SkillUseAnimation != nullptr) {
+        orig_SkillUseAnimation(instance);
     }
 }
 
@@ -155,15 +151,9 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             PATCH_SWITCH(targetLibName, "0x24950F4", "00 00 80 52 C0 03 5F D6", boolean);
             break;
         case 3: {
-            g_returnBurstEnabled.store(boolean, std::memory_order_release);
-            g_traceMotionPipeline.store(boolean, std::memory_order_release);
-            if (boolean) {
-                g_isMotionBurstUntilMs.store(0, std::memory_order_release);
-                g_updateMotionBurstUntilMs.store(0, std::memory_order_release);
-            } else {
-                g_isMotionBurstUntilMs.store(-1, std::memory_order_release);
-                g_updateMotionBurstUntilMs.store(-1, std::memory_order_release);
-            }
+            g_skillUsePulseEnabled.store(boolean, std::memory_order_release);
+            g_traceSkillUseAnim.store(boolean, std::memory_order_release);
+            g_pulseAnchorMs.store(boolean ? now_steady_ms() : 0, std::memory_order_release);
             break;
         }
         default:
@@ -177,16 +167,10 @@ void hack_thread() {
     }
 
 #if defined(__aarch64__)
-    void *isAttackMotionAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AA848"));
-    if (isAttackMotionAddr != nullptr) {
-        int retMotion = DobbyHook(isAttackMotionAddr, (void *)hook_isAttackMotion, (void **)&orig_isAttackMotion);
-        LOGI(OBFUSCATE("DobbyHook isAttackMotion ret=%d orig=%p"), retMotion, orig_isAttackMotion);
-    }
-
-    void *updateAttackMotionAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A1AF4"));
-    if (updateAttackMotionAddr != nullptr) {
-        int retUpdate = DobbyHook(updateAttackMotionAddr, (void *)hook_UpdateAttackMotion, (void **)&orig_UpdateAttackMotion);
-        LOGI(OBFUSCATE("DobbyHook UpdateAttackMotion ret=%d orig=%p"), retUpdate, orig_UpdateAttackMotion);
+    void *skillUseAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A2AB4"));
+    if (skillUseAnimAddr != nullptr) {
+        int retUseAnim = DobbyHook(skillUseAnimAddr, (void *)hook_SkillUseAnimation, (void **)&orig_SkillUseAnimation);
+        LOGI(OBFUSCATE("DobbyHook SkillUseAnimation ret=%d orig=%p"), retUseAnim, orig_SkillUseAnimation);
     }
 #elif defined(__arm__)
     // Put your code here if you want the code to be compiled for armv7 only
