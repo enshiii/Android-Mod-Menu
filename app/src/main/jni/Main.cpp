@@ -33,8 +33,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("0_Toggle_No Item Delay"),
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
-            OBFUSCATE("3_Toggle_No Cast Animation"),
-            OBFUSCATE("4_Toggle_Log Using Skill"),
+            OBFUSCATE("5_Toggle_Motion Speed")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -53,6 +52,20 @@ bool btnPressed = false;
 //Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
+// RVA: 0x280F50C Offset: 0x280B50C VA: 0x280F50C
+// private void Script_COM_MOTIONSPEED(ref ScriptRunContext ctx) { }
+std::atomic<bool> g_logMotionSpeed{false};
+void (*orig_Script_COM_MOTIONSPEED)(void *instance, void *ctx) = nullptr;
+void hook_Script_COM_MOTIONSPEED(void *instance, void *ctx) {
+    if (g_logMotionSpeed.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("Script_COM_MOTIONSPEED hit inst=%p ctx=%p"), instance, ctx);
+    }
+    if (orig_Script_COM_MOTIONSPEED != nullptr) {
+        orig_Script_COM_MOTIONSPEED(instance, ctx);
+    }
+}
+
+
 bool isSetItemDelayEnabled = false;
 void (*orig_setItemDelay)(void *instance, int type) = nullptr;
 void hook_setItemDelay(void *instance, int type) {
@@ -61,36 +74,6 @@ void hook_setItemDelay(void *instance, int type) {
     }
     if (orig_setItemDelay != nullptr) {
         orig_setItemDelay(instance, type);
-    }
-}
-
-// RVA: 0x21A8628 Offset: 0x21A4628 VA: 0x21A8628
-// private void SkillCastAnimation(Skill skl, int targetID) { }
-std::atomic<bool> g_skillCastAnimBypass{false};
-void (*orig_SkillCastAnimation)(void *instance, void *skl, int targetID) = nullptr;
-void hook_SkillCastAnimation(void *instance, void *skl, int targetID) {
-    bool bypass = g_skillCastAnimBypass.load(std::memory_order_acquire);
-    LOGI(OBFUSCATE("hook_SkillCastAnimation hit inst=%p skl=%p target=%d bypass=%d"),
-         instance, skl, targetID, bypass ? 1 : 0);
-
-    // Jangan return kosong di mode normal agar rantai ke setUsingSkill tidak terputus;
-    // jika ingin tes bypass, aktifkan hanya setelah dipastikan skill tetap jalan.
-    if (orig_SkillCastAnimation != nullptr) {
-        orig_SkillCastAnimation(instance, skl, targetID);
-    }
-}
-
-// RVA: 0x21AF974 Offset: 0x21AB974 VA: 0x21AF974
-// private void setUsingSkill(Skill skl, int sklLv, int targetID) { }
-std::atomic<bool> g_logUsingSkill{false};
-void (*orig_setUsingSkill)(void *instance, void *skl, int sklLv, int targetID) = nullptr;
-void hook_setUsingSkill(void *instance, void *skl, int sklLv, int targetID) {
-    if (g_logUsingSkill.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("setUsingSkill inst=%p skl=%p lv=%d target=%d"),
-             instance, skl, sklLv, targetID);
-    }
-    if (orig_setUsingSkill != nullptr) {
-        orig_setUsingSkill(instance, skl, sklLv, targetID);
     }
 }
 
@@ -130,13 +113,10 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             // ARM64: mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24950F4", "00 00 80 52 C0 03 5F D6", boolean);
             break;
-        case 3:
-            g_skillCastAnimBypass.store(boolean != 0, std::memory_order_release);
+       case 3:
+            g_logMotionSpeed.store(boolean != 0, std::memory_order_release);
             break;
-        case 4:
-            g_logUsingSkill.store(boolean != 0, std::memory_order_release);
-            break;
-
+        
 
         
         default:
@@ -158,21 +138,14 @@ void hack_thread() {
     // Opsional DobbyHook untuk setItemDelay (Offset: 0x21A8938).
     // Jika PATCH_SWITCH di case 0 sudah cukup, Anda bisa mengomentari blok DobbyHook di bawah ini
     // agar tidak double-hook pada alamat yang sama
-
+    void *motionSpeedAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x280F50C"));
+    LOGI(OBFUSCATE("motionSpeedAddr: %p"), motionSpeedAddr);
+    if (motionSpeedAddr != nullptr) {
+        int hookRet = DobbyHook(motionSpeedAddr, (void *)hook_Script_COM_MOTIONSPEED, (void **)&orig_Script_COM_MOTIONSPEED);
+        LOGI(OBFUSCATE("DobbyHook motionSpeed ret=%d orig=%p"), hookRet, orig_Script_COM_MOTIONSPEED);
+    }
+    
     //Il2Cpp: Use RVA offset
-                    void *skillCastAnimAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A8628"));
-    LOGI(OBFUSCATE("skillCastAnimAddr: %p"), skillCastAnimAddr);
-    if (skillCastAnimAddr != nullptr) {
-        int hookRet = DobbyHook(skillCastAnimAddr, (void *)hook_SkillCastAnimation, (void **)&orig_SkillCastAnimation);
-        LOGI(OBFUSCATE("DobbyHook skillCastAnim ret=%d orig=%p"), hookRet, orig_SkillCastAnimation);
-    }
-
-    void *setUsingSkillAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21AF974"));
-    LOGI(OBFUSCATE("setUsingSkillAddr: %p"), setUsingSkillAddr);
-    if (setUsingSkillAddr != nullptr) {
-        int hookRet = DobbyHook(setUsingSkillAddr, (void *)hook_setUsingSkill, (void **)&orig_setUsingSkill);
-        LOGI(OBFUSCATE("DobbyHook setUsingSkill ret=%d orig=%p"), hookRet, orig_setUsingSkill);
-    }
 
 
 #elif defined(__arm__)
