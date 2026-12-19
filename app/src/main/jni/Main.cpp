@@ -28,8 +28,7 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
             OBFUSCATE("3_Toggle_No Skill Motion"),
-            OBFUSCATE("4_Toggle_Skip UpdateActionDelays"),
-            OBFUSCATE("5_Toggle_ResetSkillDelay (DobbyHook)")
+            OBFUSCATE("4_SeekBar_MonsterToAttack Repeat_1_100")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -48,23 +47,35 @@ bool btnPressed = false;
 // Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
-// RVA: 0x21B44DC Offset: 0x21B04DC VA: 0x21B44DC
-// public void ResetSkillDelay() { }
-std::atomic<bool> g_resetSkillDelayOnCast{false};
-std::atomic<bool> g_resetDelayHookInstalled{false};
-void (*orig_ResetSkillDelay)(void *instance) = nullptr;
+// RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
+// public void MonsterToAttack(int monsterID, int skillID) { }
+std::atomic<int> g_monsterAttackRepeat{1};
+void (*orig_MonsterToAttack)(void *instance, int monsterID, int skillID) = nullptr;
 
-// RVA: 0x21A2AB4 Offset: 0x219EAB4 VA: 0x21A2AB4
-// public void SkillUseAnimation() { }
-void (*orig_SkillUseAnimation)(void *instance) = nullptr;
+void hook_MonsterToAttack(void *instance, int monsterID, int skillID) {
+    static thread_local bool inCall = false;
 
-void hook_SkillUseAnimation(void *instance) {
-    if (orig_SkillUseAnimation != nullptr) {
-        orig_SkillUseAnimation(instance);
+    if (orig_MonsterToAttack == nullptr) {
+        return;
     }
-    if (g_resetSkillDelayOnCast.load(std::memory_order_acquire) && orig_ResetSkillDelay != nullptr) {
-        orig_ResetSkillDelay(instance);
+
+    if (inCall) {
+        orig_MonsterToAttack(instance, monsterID, skillID);
+        return;
     }
+
+    int repeatCount = g_monsterAttackRepeat.load(std::memory_order_acquire);
+    if (repeatCount < 1) {
+        repeatCount = 1;
+    } else if (repeatCount > 100) {
+        repeatCount = 100;
+    }
+
+    inCall = true;
+    for (int i = 0; i < repeatCount; ++i) {
+        orig_MonsterToAttack(instance, monsterID, skillID);
+    }
+    inCall = false;
 }
 
 bool isSetItemDelayEnabled = false;
@@ -92,24 +103,6 @@ int hook_getCastTime(void *instance, void *skill, int useSspd) {
     return 0;
 }
 
-static void install_reset_delay_hooks_once() {
-#if defined(__aarch64__)
-    if (g_resetDelayHookInstalled.load(std::memory_order_acquire)) {
-        return;
-    }
-    void *resetAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21B44DC"));
-    void *animAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21A2AB4"));
-    if (resetAddr != nullptr && animAddr != nullptr) {
-        int r1 = DobbyHook(resetAddr, nullptr, (void **)&orig_ResetSkillDelay);
-        int r2 = DobbyHook(animAddr, (void *)hook_SkillUseAnimation, (void **)&orig_SkillUseAnimation);
-        LOGI(OBFUSCATE("DobbyHook ResetSkillDelay r1=%d r2=%d"), r1, r2);
-        if (r1 == 0 && r2 == 0) {
-            g_resetDelayHookInstalled.store(true, std::memory_order_release);
-        }
-    }
-#endif
-}
-
 void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featName, jint value, jlong Lvalue, jboolean boolean, jstring text) {
     switch (featNum) {
         case 0:
@@ -133,17 +126,13 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             // public int getSkillMotion(int skillID) -> mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24B5150", "00 00 80 52 C0 03 5F D6", boolean);
             break;
-        case 4:
-            // Utama: PATCH_SWITCH pada UpdateActionDelays (0x21A1784) -> ret
-            PATCH_SWITCH(targetLibName, "0x21A1784", "C0 03 5F D6", boolean);
+        case 4: {
+            int v = value;
+            if (v < 1) v = 1;
+            if (v > 100) v = 100;
+            g_monsterAttackRepeat.store(v, std::memory_order_release);
             break;
-        case 5:
-            // Alternatif: panggil ResetSkillDelay (0x21B44DC) saat SkillUseAnimation jalan
-            if (boolean && isLibraryLoaded(targetLibName)) {
-                install_reset_delay_hooks_once();
-            }
-            g_resetSkillDelayOnCast.store(boolean, std::memory_order_release);
-            break;
+        }
         default:
             break;
     }
@@ -153,6 +142,16 @@ void hack_thread() {
     while (!isLibraryLoaded(targetLibName)) {
         sleep(1);
     }
+
+#if defined(__aarch64__)
+    void *monsterAttackAddr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x208CB84"));
+    if (monsterAttackAddr != nullptr) {
+        int ret = DobbyHook(monsterAttackAddr, (void *)hook_MonsterToAttack, (void **)&orig_MonsterToAttack);
+        LOGI(OBFUSCATE("DobbyHook MonsterToAttack ret=%d orig=%p"), ret, orig_MonsterToAttack);
+    }
+#elif defined(__arm__)
+    // Put your code here if you want the code to be compiled for armv7 only
+#endif
 
     LOGI(OBFUSCATE("Done"));
 }
