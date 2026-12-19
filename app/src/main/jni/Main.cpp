@@ -27,8 +27,9 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
             OBFUSCATE("0_Toggle_No Item Delay"),
             OBFUSCATE("1_Toggle_No Cast Time"),
             OBFUSCATE("2_Toggle_No Skill Delay"),
-            OBFUSCATE("3_Toggle_Skip SkillAnimation (PATCH_SWITCH)"),
-            OBFUSCATE("4_Toggle_Skip SkillAnimation (DobbyHook)")
+            OBFUSCATE("3_Toggle_Log setTotal (orig time)"),
+            OBFUSCATE("4_Toggle_Scale setTotal 0.5x (DobbyHook)"),
+            OBFUSCATE("5_Toggle_Patch setTotal (PATCH_SWITCH)")
     };
 
     int Total_Feature = (sizeof features / sizeof features[0]);
@@ -47,18 +48,32 @@ bool btnPressed = false;
 // Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
-// RVA: 0x21CEBBC Offset: 0x21CABBC VA: 0x21CEBBC
-// public void SkillAnimation(int skillID, Object3D target, int skillLv) { }
-std::atomic<bool> g_skipSkillAnimDobby{false};
-std::atomic<bool> g_skillAnimDobbyInstalled{false};
-void (*orig_SkillAnimation)(void *instance, int skillID, void *target, int skillLv) = nullptr;
+// RVA: 0x21c3988
+// public void setTotal(float time) { }
+std::atomic<bool> g_logSetTotal{false};
+std::atomic<bool> g_scaleSetTotal{false};
+std::atomic<float> g_setTotalFactor{0.5f};
+std::atomic<bool> g_setTotalDobbyInstalled{false};
+void (*orig_setTotal)(void *instance, float time) = nullptr;
 
-void hook_SkillAnimation(void *instance, int skillID, void *target, int skillLv) {
-    if (g_skipSkillAnimDobby.load(std::memory_order_acquire)) {
-        return;
+void hook_setTotal(void *instance, float time) {
+    if (g_logSetTotal.load(std::memory_order_acquire)) {
+        LOGI(OBFUSCATE("setTotal orig inst=%p time=%.4f"), instance, time);
     }
-    if (orig_SkillAnimation != nullptr) {
-        orig_SkillAnimation(instance, skillID, target, skillLv);
+
+    float outTime = time;
+    if (g_scaleSetTotal.load(std::memory_order_acquire) && time > 0.0f) {
+        outTime = time * g_setTotalFactor.load(std::memory_order_acquire);
+        if (outTime < 0.01f) {
+            outTime = 0.01f;
+        }
+        if (g_logSetTotal.load(std::memory_order_acquire)) {
+            LOGI(OBFUSCATE("setTotal out inst=%p time=%.4f"), instance, outTime);
+        }
+    }
+
+    if (orig_setTotal != nullptr) {
+        orig_setTotal(instance, outTime);
     }
 }
 
@@ -87,16 +102,17 @@ int hook_getCastTime(void *instance, void *skill, int useSspd) {
     return 0;
 }
 
-static void install_skill_anim_dobby_once() {
+static void install_set_total_dobby_once() {
 #if defined(__aarch64__)
-    if (g_skillAnimDobbyInstalled.load(std::memory_order_acquire)) {
+    if (g_setTotalDobbyInstalled.load(std::memory_order_acquire)) {
         return;
     }
-    void *addr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21CEBBC"));
+    void *addr = (void *)getAbsoluteAddress(targetLibName, OBFUSCATE("0x21c3988"));
     if (addr != nullptr) {
-        int ret = DobbyHook(addr, (void *)hook_SkillAnimation, (void **)&orig_SkillAnimation);
+        int ret = DobbyHook(addr, (void *)hook_setTotal, (void **)&orig_setTotal);
+        LOGI(OBFUSCATE("DobbyHook setTotal ret=%d orig=%p"), ret, orig_setTotal);
         if (ret == 0) {
-            g_skillAnimDobbyInstalled.store(true, std::memory_order_release);
+            g_setTotalDobbyInstalled.store(true, std::memory_order_release);
         }
     }
 #endif
@@ -121,15 +137,22 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
             PATCH_SWITCH(targetLibName, "0x24950F4", "00 00 80 52 C0 03 5F D6", boolean);
             break;
         case 3:
-            // Utama: ARM64 ret (C0 03 5F D6) pada SkillAnimation (0x21CEBBC)
-            PATCH_SWITCH(targetLibName, "0x21CEBBC", "C0 03 5F D6", boolean);
+            g_logSetTotal.store(boolean, std::memory_order_release);
+            if (boolean && isLibraryLoaded(targetLibName)) {
+                install_set_total_dobby_once();
+            }
             break;
         case 4:
-            // Alternatif: DobbyHook lazy-install agar tidak bentrok dengan PATCH_SWITCH di case 3
+            // Alternatif: DobbyHook dengan override bertahap 0.5x + clamp 0.01f
             if (boolean && isLibraryLoaded(targetLibName)) {
-                install_skill_anim_dobby_once();
+                install_set_total_dobby_once();
             }
-            g_skipSkillAnimDobby.store(boolean, std::memory_order_release);
+            g_scaleSetTotal.store(boolean, std::memory_order_release);
+            break;
+        case 5:
+            // Utama: PATCH_SWITCH langsung pada 0x21c3988 (ret)
+            // Jangan aktifkan bersamaan dengan toggle #3 / #4 agar tidak double-hook
+            PATCH_SWITCH(targetLibName, "0x21c3988", "C0 03 5F D6", boolean);
             break;
         default:
             break;
@@ -142,8 +165,8 @@ void hack_thread() {
     }
 
 #if defined(__aarch64__)
-    // DobbyHook untuk 0x21CEBBC sengaja tidak dipasang otomatis saat startup
-    // agar PATCH_SWITCH (case 3) tetap menjadi jalur utama; aktifkan case 4 bila butuh alternatif.
+    // Sengaja tidak pasang DobbyHook otomatis saat startup agar PATCH_SWITCH (#5)
+    // tetap jadi jalur utama; aktifkan #3/#4 untuk log & override 0.5x.
 #elif defined(__arm__)
     // Put your code here if you want the code to be compiled for armv7 only
 #endif
