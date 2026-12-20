@@ -12,6 +12,7 @@
 #include <dlfcn.h>
 #include <cstdint>
 #include <climits>
+#include <time.h>
 #include "Includes/Logger.h"
 #include "Includes/obfuscate.h"
 #include "Includes/Utils.hpp"
@@ -52,23 +53,20 @@ jobjectArray GetFeatureList(JNIEnv *env, jobject context) {
 
 bool btnPressed = false;
 
-// Target main lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
 
-// com.asobimo.iruna.Model.Player -> public bool isFly; // 0xB4
 constexpr uintptr_t PLAYER_IS_FLY_OFFSET = 0xB4;
-// com.asobimo.iruna.Model.Player -> public float m_gmSpeed; // 0x258
 constexpr uintptr_t PLAYER_GM_SPEED_OFFSET = 0x258;
 
-// Target setWarp parameters (Button 8)
 constexpr int32_t TARGET_WARP8_AREA_ID = 80000;
 constexpr int32_t TARGET_WARP8_X       = 5000;
 constexpr int32_t TARGET_WARP8_Z       = 5000;
 
-// Target setWarp parameters (Button 9)
 constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
+
+constexpr uint64_t AUTO_SKIP_MAX_AGE_MS = 1500;
 
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
@@ -78,42 +76,27 @@ std::atomic<uintptr_t> g_lastWarpInstance{0};
 
 std::atomic<bool> g_skipEventBoss{false};
 std::atomic<uintptr_t> g_lastScriptMenuInstance{0};
+std::atomic<uintptr_t> g_lastScriptRunnerInstance{0};
+std::atomic<uintptr_t> g_lastScriptCtx{0};
+std::atomic<uint64_t> g_lastScriptCtxMs{0};
+std::atomic<uintptr_t> g_lastAutoSkippedCtx{0};
+std::atomic<bool> g_autoSkipBusy{false};
 
-// RVA: 0x21B6B58 Offset: 0x21B2B58 VA: 0x21B6B58
-// public static Player get_Instance() { }
 void *(*orig_Player_get_Instance)() = nullptr;
-
-// RVA: 0x21CD930 Offset: 0x21C9930 VA: 0x21CD930
-// public void Move() { }
 void (*orig_Player_Move)(void *instance) = nullptr;
-
-// RVA: 0x28D42C4 Offset: 0x28D02C4 VA: 0x28D42C4
-// public void setWarp(int areaID, int warpX, int warpZ) { }
 void (*orig_setWarp)(void *instance, int areaID, int warpX, int warpZ) = nullptr;
-
-// RVA: 0x28D4108 Offset: 0x28D0108 VA: 0x28D4108
-// public void setScriptSkip(bool skip) { }
 void (*orig_setScriptSkip)(void *instance, bool skip) = nullptr;
-
-// RVA: 0x28D421C Offset: 0x28D021C VA: 0x28D421C
-// public void TestSkip() { }
 void (*orig_TestSkip)(void *instance) = nullptr;
-
-// RVA: 0x28D59D4 Offset: 0x28D19D4 VA: 0x28D59D4
-// public bool checkScriptSkip() { }
 bool (*orig_checkScriptSkip)(void *instance) = nullptr;
-
-// RVA: 0x28D6400 Offset: 0x28D2400 VA: 0x28D6400
-// public bool GetSkipFlg() { }
 bool (*orig_GetSkipFlg)(void *instance) = nullptr;
-
-// RVA: 0x2818530 Offset: 0x2814530 VA: 0x2818530
-// public void skipStartSet() { }
 void (*orig_skipStartSet)(void *instance) = nullptr;
-
-// RVA: 0x27EEE54 Offset: 0x27EAE54 VA: 0x27EEE54
-// private void Script_COM_SKIP_MODE(ref ScriptRunContext ctx) { }
 void (*orig_Script_COM_SKIP_MODE)(void *instance, void *ctx) = nullptr;
+
+static uint64_t monotonic_now_ms() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
+}
 
 static bool is_valid_ptr(void *instance, uintptr_t &outAddr) {
 #if defined(__aarch64__)
@@ -121,7 +104,7 @@ static bool is_valid_ptr(void *instance, uintptr_t &outAddr) {
         return false;
     }
     uintptr_t addr = reinterpret_cast<uintptr_t>(instance);
-    if (addr < 0x10000) {
+    if (addr < 0x10000ULL || addr >= 0x0000800000000000ULL || (addr & 0x7ULL) != 0) {
         return false;
     }
     outAddr = addr;
@@ -176,7 +159,7 @@ static void *resolve_player_instance() {
         }
     }
     uintptr_t lastInst = g_lastPlayerInstance.load(std::memory_order_acquire);
-    if (lastInst >= 0x10000) {
+    if (lastInst >= 0x10000ULL) {
         return reinterpret_cast<void *>(lastInst);
     }
     return nullptr;
@@ -222,7 +205,7 @@ static bool call_set_warp(int32_t areaID, int32_t warpX, int32_t warpZ) {
     }
 
     uintptr_t warpInst = g_lastWarpInstance.load(std::memory_order_acquire);
-    void *targetInst = (warpInst >= 0x10000) ? reinterpret_cast<void *>(warpInst) : resolve_player_instance();
+    void *targetInst = (warpInst >= 0x10000ULL) ? reinterpret_cast<void *>(warpInst) : resolve_player_instance();
     if (targetInst == nullptr) {
         LOGI(OBFUSCATE("setWarp skipped: no valid instance"));
         return false;
@@ -277,29 +260,67 @@ bool hook_GetSkipFlg(void *instance) {
     return orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
 }
 
-void hook_skipStartSet(void *instance) {
-    if (g_skipEventBoss.load(std::memory_order_acquire)) {
-        LOGI(OBFUSCATE("SkipLog skipStartSet inst=0x%llx"),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)));
-    }
-    if (orig_skipStartSet != nullptr) {
-        orig_skipStartSet(instance);
-    }
-}
-
 void hook_Script_COM_SKIP_MODE(void *instance, void *ctx) {
+    uintptr_t instAddr = 0;
+    uintptr_t ctxAddr = 0;
+    if (is_valid_ptr(instance, instAddr)) {
+        g_lastScriptRunnerInstance.store(instAddr, std::memory_order_release);
+    }
+    if (is_valid_ptr(ctx, ctxAddr)) {
+        g_lastScriptCtx.store(ctxAddr, std::memory_order_release);
+        g_lastScriptCtxMs.store(monotonic_now_ms(), std::memory_order_release);
+    }
+
     if (g_skipEventBoss.load(std::memory_order_acquire)) {
         LOGI(OBFUSCATE("SkipLog Script_COM_SKIP_MODE inst=0x%llx ctx=0x%llx"),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(instance)),
-             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(ctx)));
+             static_cast<unsigned long long>(instAddr),
+             static_cast<unsigned long long>(ctxAddr));
     }
     if (orig_Script_COM_SKIP_MODE != nullptr) {
         orig_Script_COM_SKIP_MODE(instance, ctx);
     }
 }
 
-// RVA: 0x208CB84 Offset: 0x2088B84 VA: 0x208CB84
-// public void MonsterToAttack(int monsterID, int skillID) { }
+void hook_skipStartSet(void *instance) {
+    static thread_local bool inSkipTrigger = false;
+
+    uintptr_t instAddr = 0;
+    bool validInst = is_valid_ptr(instance, instAddr);
+
+    if (g_skipEventBoss.load(std::memory_order_acquire) && !inSkipTrigger && orig_Script_COM_SKIP_MODE != nullptr) {
+        uintptr_t runnerInst = g_lastScriptRunnerInstance.load(std::memory_order_acquire);
+        uintptr_t ctxAddr = g_lastScriptCtx.load(std::memory_order_acquire);
+        uint64_t ctxMs = g_lastScriptCtxMs.load(std::memory_order_acquire);
+        uint64_t nowMs = monotonic_now_ms();
+        uintptr_t lastDoneCtx = g_lastAutoSkippedCtx.load(std::memory_order_acquire);
+
+        bool freshCtx = (ctxMs > 0) && (nowMs >= ctxMs) && ((nowMs - ctxMs) <= AUTO_SKIP_MAX_AGE_MS);
+        uintptr_t dummyRunner = 0;
+        uintptr_t dummyCtx = 0;
+        bool expected = false;
+
+        if (validInst && freshCtx &&
+            is_valid_ptr(reinterpret_cast<void *>(runnerInst), dummyRunner) &&
+            is_valid_ptr(reinterpret_cast<void *>(ctxAddr), dummyCtx) &&
+            ctxAddr != lastDoneCtx &&
+            g_autoSkipBusy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+            inSkipTrigger = true;
+            g_lastAutoSkippedCtx.store(ctxAddr, std::memory_order_release);
+            LOGI(OBFUSCATE("AutoSkip trigger inst=0x%llx ctx=0x%llx"),
+                 static_cast<unsigned long long>(dummyRunner),
+                 static_cast<unsigned long long>(dummyCtx));
+            orig_Script_COM_SKIP_MODE(reinterpret_cast<void *>(dummyRunner),
+                                      reinterpret_cast<void *>(dummyCtx));
+            inSkipTrigger = false;
+            g_autoSkipBusy.store(false, std::memory_order_release);
+        }
+    }
+
+    if (orig_skipStartSet != nullptr) {
+        orig_skipStartSet(instance);
+    }
+}
+
 std::atomic<int> g_monsterAttackRepeat{1};
 void (*orig_MonsterToAttack)(void *instance, int monsterID, int skillID) = nullptr;
 
@@ -329,8 +350,6 @@ void hook_MonsterToAttack(void *instance, int monsterID, int skillID) {
     inCall = false;
 }
 
-// RVA: 0x208CBFC Offset: 0x2088BFC VA: 0x208CBFC
-// public void SkillUse(short skillID, sbyte skillLv, int targetUUID, sbyte targetKind) { }
 std::atomic<int> g_skillUseRepeat{1};
 void (*orig_SkillUse)(void *instance, int16_t skillID, int8_t skillLv, int32_t targetUUID, int8_t targetKind) = nullptr;
 
@@ -372,8 +391,6 @@ void hook_setItemDelay(void *instance, int type) {
 }
 
 bool isNoCastTimeEnabled = false;
-// RVA: 0x249394C Offset: 0x248F94C VA: 0x249394C
-// public int getCastTime(Skill skill, int useSspd) { }
 int (*orig_getCastTime)(void *instance, void *skill, int useSspd) = nullptr;
 int hook_getCastTime(void *instance, void *skill, int useSspd) {
     if (isNoCastTimeEnabled) {
@@ -389,23 +406,16 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
     switch (featNum) {
         case 0:
             isSetItemDelayEnabled = boolean;
-            // Offset dari dump: public void setItemDelay(int type) -> Offset: 0x21A8938 (RVA: 0x21AC938)
             PATCH_SWITCH(targetLibName, "0x21AC938", "C0 03 5F D6", boolean);
             break;
         case 1:
             isNoCastTimeEnabled = boolean;
-            // RVA: 0x249394C Offset: 0x248F94C VA: 0x249394C
-            // ARM64: mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x249394C", "00 00 80 52 C0 03 5F D6", boolean);
             break;
         case 2:
-            // RVA: 0x24950F4 Offset: 0x24910F4 VA: 0x24950F4
-            // ARM64: mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24950F4", "00 00 80 52 C0 03 5F D6", boolean);
             break;
         case 3:
-            // RVA: 0x24B5150 Offset: 0x24B1150 VA: 0x24B5150
-            // public int getSkillMotion(int skillID) -> mov w0, #0; ret
             PATCH_SWITCH(targetLibName, "0x24B5150", "00 00 80 52 C0 03 5F D6", boolean);
             break;
         case 4: {
@@ -459,13 +469,15 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         }
         case 10: {
             g_skipEventBoss.store(boolean, std::memory_order_release);
+            if (!boolean) {
+                g_lastAutoSkippedCtx.store(0, std::memory_order_release);
+            }
             uintptr_t menuInst = g_lastScriptMenuInstance.load(std::memory_order_acquire);
-            LOGI(OBFUSCATE("Skip Event Boss monitor en=%d menuInst=0x%llx"),
+            LOGI(OBFUSCATE("Skip Event Boss en=%d menuInst=0x%llx"),
                  boolean ? 1 : 0,
                  static_cast<unsigned long long>(menuInst));
             break;
         }
-
         default:
             break;
     }
@@ -565,7 +577,6 @@ void hack_thread() {
              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(orig_SkillUse)));
     }
 #elif defined(__arm__)
-    // Put your code here if you want the code to be compiled for armv7 only
 #endif
 
     LOGI(OBFUSCATE("Done"));
