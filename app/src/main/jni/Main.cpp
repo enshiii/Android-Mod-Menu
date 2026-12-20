@@ -66,8 +66,6 @@ constexpr int32_t TARGET_WARP9_AREA_ID = 80010;
 constexpr int32_t TARGET_WARP9_X       = 5000;
 constexpr int32_t TARGET_WARP9_Z       = 5000;
 
-constexpr uint64_t AUTO_SKIP_MAX_AGE_MS = 1500;
-
 std::atomic<bool> g_playerIsFly{false};
 std::atomic<float> g_playerGmSpeed{1.0f};
 std::atomic<bool> g_gmSpeedOverrideEnabled{false};
@@ -78,9 +76,9 @@ std::atomic<bool> g_skipEventBoss{false};
 std::atomic<uintptr_t> g_lastScriptMenuInstance{0};
 std::atomic<uintptr_t> g_lastScriptRunnerInstance{0};
 std::atomic<uintptr_t> g_lastScriptCtx{0};
-std::atomic<uint64_t> g_lastScriptCtxMs{0};
-std::atomic<uintptr_t> g_lastAutoSkippedCtx{0};
-std::atomic<bool> g_autoSkipBusy{false};
+std::atomic<uint64_t> g_lastSkipSignalMs{0};
+std::atomic<uintptr_t> g_lastTriggeredCtx{0};
+std::atomic<bool> g_skipGateBusy{false};
 
 void *(*orig_Player_get_Instance)() = nullptr;
 void (*orig_Player_Move)(void *instance) = nullptr;
@@ -92,7 +90,7 @@ bool (*orig_GetSkipFlg)(void *instance) = nullptr;
 void (*orig_skipStartSet)(void *instance) = nullptr;
 void (*orig_Script_COM_SKIP_MODE)(void *instance, void *ctx) = nullptr;
 
-static uint64_t monotonic_now_ms() {
+static uint64_t now_ms_gate() {
     struct timespec ts {};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<uint64_t>(ts.tv_sec) * 1000ULL + static_cast<uint64_t>(ts.tv_nsec) / 1000000ULL;
@@ -244,12 +242,65 @@ void hook_TestSkip(void *instance) {
     }
 }
 
+static void try_exec_skip_when_button_active(void *menuInst) {
+    if (!g_skipEventBoss.load(std::memory_order_acquire)) {
+        return;
+    }
+    if (orig_Script_COM_SKIP_MODE == nullptr) {
+        return;
+    }
+
+    uintptr_t dummyMenu = 0;
+    if (!is_valid_ptr(menuInst, dummyMenu)) {
+        return;
+    }
+
+    uint64_t now = now_ms_gate();
+    uint64_t prev = g_lastSkipSignalMs.load(std::memory_order_acquire);
+    if (now < prev + 800ULL) {
+        return;
+    }
+
+    uintptr_t runnerAddr = 0;
+    uintptr_t ctxAddr = 0;
+    uintptr_t rawRunner = g_lastScriptRunnerInstance.load(std::memory_order_acquire);
+    uintptr_t rawCtx = g_lastScriptCtx.load(std::memory_order_acquire);
+    if (!is_valid_ptr(reinterpret_cast<void *>(rawRunner), runnerAddr) ||
+        !is_valid_ptr(reinterpret_cast<void *>(rawCtx), ctxAddr)) {
+        return;
+    }
+
+    if (g_lastTriggeredCtx.load(std::memory_order_acquire) == ctxAddr) {
+        return;
+    }
+
+    bool expected = false;
+    if (!g_skipGateBusy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+        return;
+    }
+
+    g_lastSkipSignalMs.store(now, std::memory_order_release);
+    g_lastTriggeredCtx.store(ctxAddr, std::memory_order_release);
+    LOGI(OBFUSCATE("GateSkip exec inst=0x%llx ctx=0x%llx"),
+         static_cast<unsigned long long>(runnerAddr),
+         static_cast<unsigned long long>(ctxAddr));
+
+    orig_Script_COM_SKIP_MODE(reinterpret_cast<void *>(runnerAddr),
+                              reinterpret_cast<void *>(ctxAddr));
+
+    g_skipGateBusy.store(false, std::memory_order_release);
+}
+
 bool hook_checkScriptSkip(void *instance) {
     uintptr_t addr = 0;
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    return orig_checkScriptSkip ? orig_checkScriptSkip(instance) : false;
+    bool active = orig_checkScriptSkip ? orig_checkScriptSkip(instance) : false;
+    if (active) {
+        try_exec_skip_when_button_active(instance);
+    }
+    return active;
 }
 
 bool hook_GetSkipFlg(void *instance) {
@@ -257,7 +308,11 @@ bool hook_GetSkipFlg(void *instance) {
     if (is_valid_ptr(instance, addr)) {
         g_lastScriptMenuInstance.store(addr, std::memory_order_release);
     }
-    return orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
+    bool active = orig_GetSkipFlg ? orig_GetSkipFlg(instance) : false;
+    if (active) {
+        try_exec_skip_when_button_active(instance);
+    }
+    return active;
 }
 
 void hook_Script_COM_SKIP_MODE(void *instance, void *ctx) {
@@ -268,7 +323,6 @@ void hook_Script_COM_SKIP_MODE(void *instance, void *ctx) {
     }
     if (is_valid_ptr(ctx, ctxAddr)) {
         g_lastScriptCtx.store(ctxAddr, std::memory_order_release);
-        g_lastScriptCtxMs.store(monotonic_now_ms(), std::memory_order_release);
     }
 
     if (g_skipEventBoss.load(std::memory_order_acquire)) {
@@ -282,40 +336,6 @@ void hook_Script_COM_SKIP_MODE(void *instance, void *ctx) {
 }
 
 void hook_skipStartSet(void *instance) {
-    static thread_local bool inSkipTrigger = false;
-
-    uintptr_t instAddr = 0;
-    bool validInst = is_valid_ptr(instance, instAddr);
-
-    if (g_skipEventBoss.load(std::memory_order_acquire) && !inSkipTrigger && orig_Script_COM_SKIP_MODE != nullptr) {
-        uintptr_t runnerInst = g_lastScriptRunnerInstance.load(std::memory_order_acquire);
-        uintptr_t ctxAddr = g_lastScriptCtx.load(std::memory_order_acquire);
-        uint64_t ctxMs = g_lastScriptCtxMs.load(std::memory_order_acquire);
-        uint64_t nowMs = monotonic_now_ms();
-        uintptr_t lastDoneCtx = g_lastAutoSkippedCtx.load(std::memory_order_acquire);
-
-        bool freshCtx = (ctxMs > 0) && (nowMs >= ctxMs) && ((nowMs - ctxMs) <= AUTO_SKIP_MAX_AGE_MS);
-        uintptr_t dummyRunner = 0;
-        uintptr_t dummyCtx = 0;
-        bool expected = false;
-
-        if (validInst && freshCtx &&
-            is_valid_ptr(reinterpret_cast<void *>(runnerInst), dummyRunner) &&
-            is_valid_ptr(reinterpret_cast<void *>(ctxAddr), dummyCtx) &&
-            ctxAddr != lastDoneCtx &&
-            g_autoSkipBusy.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
-            inSkipTrigger = true;
-            g_lastAutoSkippedCtx.store(ctxAddr, std::memory_order_release);
-            LOGI(OBFUSCATE("AutoSkip trigger inst=0x%llx ctx=0x%llx"),
-                 static_cast<unsigned long long>(dummyRunner),
-                 static_cast<unsigned long long>(dummyCtx));
-            orig_Script_COM_SKIP_MODE(reinterpret_cast<void *>(dummyRunner),
-                                      reinterpret_cast<void *>(dummyCtx));
-            inSkipTrigger = false;
-            g_autoSkipBusy.store(false, std::memory_order_release);
-        }
-    }
-
     if (orig_skipStartSet != nullptr) {
         orig_skipStartSet(instance);
     }
@@ -470,10 +490,10 @@ void Changes(JNIEnv *env, jclass clazz, jobject obj, jint featNum, jstring featN
         case 10: {
             g_skipEventBoss.store(boolean, std::memory_order_release);
             if (!boolean) {
-                g_lastAutoSkippedCtx.store(0, std::memory_order_release);
+                g_lastTriggeredCtx.store(0, std::memory_order_release);
             }
             uintptr_t menuInst = g_lastScriptMenuInstance.load(std::memory_order_acquire);
-            LOGI(OBFUSCATE("Skip Event Boss en=%d menuInst=0x%llx"),
+            LOGI(OBFUSCATE("Skip Event Boss gate en=%d menuInst=0x%llx"),
                  boolean ? 1 : 0,
                  static_cast<unsigned long long>(menuInst));
             break;
